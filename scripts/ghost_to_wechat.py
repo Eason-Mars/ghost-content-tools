@@ -301,7 +301,7 @@ def main():
             "--author", args.author,
         ]
         print(f"\n📤 Publishing to WeChat...")
-        subprocess.run(cmd)
+        raise SystemExit(subprocess.run(cmd).returncode)
 
 
 if __name__ == "__main__":

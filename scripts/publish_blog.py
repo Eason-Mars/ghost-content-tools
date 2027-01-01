@@ -449,9 +449,10 @@ def main():
         if not args.dry_run:
             print('\n🚀 推送微信草稿...')
             r = publish_wechat(wechat_path, title, args.update_wechat or None)
-            if r.get('media_id'):
-                results['wechat'] = r
-                print(f'✅ 微信完成 → media_id: {r["media_id"]}')
+            if not r.get('media_id'):
+                sys.exit('❌ 微信草稿未推送，中止')
+            results['wechat'] = r
+            print(f'✅ 微信完成 → media_id: {r["media_id"]}')
 
     print('\n🎉 完成')
     if results:

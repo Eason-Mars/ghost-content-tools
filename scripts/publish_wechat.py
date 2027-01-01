@@ -52,6 +52,45 @@ def load_env():
     return env.get("WECHAT_APP_ID"), env.get("WECHAT_APP_SECRET")
 
 
+# ── 动笔前确认检查（#18）─────────────────────────────────────────────────
+CONFIRM_HELP = """推草稿（新建或更新）前，稿件旁必须有确认记录，缺文件或缺字段就不推，没有跳过参数。
+文件名：稿件名去掉 .wechat.html / .html / .htm / .md，加 .confirm.json，放在同一目录；
+  例 post.wechat.html、post.md → post.confirm.json
+  贴图版是图片目录名加 .confirm.json，放在该目录旁边；例 cards/ → cards.confirm.json
+内容（四项都必填）：
+  {"thesis": "一句话主旨", "opening": "开头样稿",
+   "approved_message_id": "Eason 认可的消息编号", "approved_at": "认可时间"}"""
+CONFIRM_FIELDS = ("thesis", "opening", "approved_message_id", "approved_at")
+
+
+def confirm_path(manuscript):
+    """稿件（文件或贴图目录）对应的确认记录路径"""
+    path = Path(manuscript).resolve()
+    name = path.name if path.is_dir() else re.sub(r"(\.wechat)?\.(html?|md)$", "", path.name)
+    return path.with_name(name + ".confirm.json")
+
+
+def require_confirmation(manuscript):
+    """没有完整的确认记录就退出（码 1），必须在取 token、传图之前调用"""
+    path = confirm_path(manuscript)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict):
+            raise ValueError("不是 JSON 对象")
+    except FileNotFoundError:
+        problem = "缺确认记录"
+    except (OSError, ValueError) as e:
+        problem = f"确认记录读不了（{e}）"
+    else:
+        missing = [k for k in CONFIRM_FIELDS if not str(record.get(k) or "").strip()]
+        if not missing:
+            return
+        problem = f"确认记录缺字段 {', '.join(missing)}"
+    print(f"❌ {problem}：{path}\n先把一句话主旨和开头样稿发给 Eason 确认，再推草稿。\n\n{CONFIRM_HELP}",
+          file=sys.stderr)
+    sys.exit(1)
+
+
 # ── Cache Management ────────────────────────────────────────────────────
 def get_cache_path(article_dir):
     """获取缓存文件路径"""
@@ -441,7 +480,8 @@ def publish_draft(token, media_id):
 
 # ── Main ────────────────────────────────────────────────────────────────
 def main():
-    parser = argparse.ArgumentParser(description="WeChat Official Account Publisher v3.0")
+    parser = argparse.ArgumentParser(description="WeChat Official Account Publisher v3.0", epilog=CONFIRM_HELP,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("files", nargs="+", help="HTML or Markdown file(s) to publish")
     parser.add_argument("--mode", choices=["single", "multi"], default="single", help="Single or multi-article mode")
     parser.add_argument("--title", help="Article title (single mode only, required if mode=single)")
@@ -466,6 +506,9 @@ def main():
             parser.error("Multi mode supports up to 8 articles")
         if args.update:
             parser.error("--update is not supported in multi mode")
+
+    for f in args.files:
+        require_confirmation(f)
 
     app_id, app_secret = load_env()
     if not app_id or not app_secret:
