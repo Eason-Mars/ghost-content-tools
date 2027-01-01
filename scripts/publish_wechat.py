@@ -31,6 +31,7 @@ import mimetypes
 import uuid
 import html as html_module
 import hashlib
+from datetime import datetime
 
 # ── Config ───────────────────────────────────────────────��──────────────
 # ENV_FILE resolution order:
@@ -57,9 +58,10 @@ CONFIRM_HELP = """推草稿（新建或更新）前，稿件旁必须有确认�
 文件名：稿件名去掉 .wechat.html / .html / .htm / .md，加 .confirm.json，放在同一目录；
   例 post.wechat.html、post.md → post.confirm.json
   贴图版是图片目录名加 .confirm.json，放在该目录旁边；例 cards/ → cards.confirm.json
-内容（四项都必填）：
+内容（四项都必填，都是字符串；消息编号只含数字，时间带时区）：
   {"thesis": "一句话主旨", "opening": "开头样稿",
-   "approved_message_id": "Eason 认可的消息编号", "approved_at": "认可时间"}"""
+   "approved_message_id": "12345", "approved_at": "2027-01-01T12:00:00+09:00"}
+  approved_message_id 是 Eason 认可的那条消息的编号，approved_at 是认可时间"""
 CONFIRM_FIELDS = ("thesis", "opening", "approved_message_id", "approved_at")
 
 
@@ -68,6 +70,21 @@ def confirm_path(manuscript):
     path = Path(manuscript).resolve()
     name = path.name if path.is_dir() else re.sub(r"(\.wechat)?\.(html?|md)$", "", path.name)
     return path.with_name(name + ".confirm.json")
+
+
+def valid_confirm_field(key, value):
+    """字段是否有效：非空字符串；消息编号只含数字；时间带时区"""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if key == "approved_message_id":
+        return re.fullmatch(r"[0-9]+", value) is not None
+    if key == "approved_at":
+        try:
+            # Python 3.9 的 fromisoformat 不认结尾的 Z
+            return datetime.fromisoformat(re.sub(r"Z$", "+00:00", value)).tzinfo is not None
+        except ValueError:
+            return False
+    return True
 
 
 def require_confirmation(manuscript):
@@ -82,10 +99,10 @@ def require_confirmation(manuscript):
     except (OSError, ValueError) as e:
         problem = f"确认记录读不了（{e}）"
     else:
-        missing = [k for k in CONFIRM_FIELDS if not str(record.get(k) or "").strip()]
-        if not missing:
+        invalid = [k for k in CONFIRM_FIELDS if not valid_confirm_field(k, record.get(k))]
+        if not invalid:
             return
-        problem = f"确认记录缺字段 {', '.join(missing)}"
+        problem = f"确认记录缺字段或格式不对 {', '.join(invalid)}"
     print(f"❌ {problem}：{path}\n先把一句话主旨和开头样稿发给 Eason 确认，再推草稿。\n\n{CONFIRM_HELP}",
           file=sys.stderr)
     sys.exit(1)

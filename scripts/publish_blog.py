@@ -20,6 +20,7 @@ import sys
 import json
 from pathlib import Path
 from bs4 import BeautifulSoup, Tag
+from publish_wechat import require_confirmation
 
 SCRIPTS_DIR = Path(__file__).parent
 WORKSPACE   = SCRIPTS_DIR.parent
@@ -400,6 +401,8 @@ def main():
     do_wechat = args.wechat or args.all
     if not do_ghost and not do_wechat:
         sys.exit('❌ 请指定 --ghost / --wechat / --all')
+    if do_wechat and not args.dry_run:
+        require_confirmation(source_path)
 
     results = {}
 

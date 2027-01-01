@@ -19,6 +19,7 @@ import html as html_module
 from pathlib import Path
 import argparse
 
+from publish_wechat import confirm_path, require_confirmation
 # 复用 wechat_formatter 的样式常量
 from wechat_formatter import (
     BRAND_RED, BRAND_DARK, BRAND_GOLD, BRAND_BG, FF,
@@ -280,6 +281,12 @@ def main():
     parser.add_argument("--output", "-o", default=None, help="输出文件路径")
     parser.add_argument("--publish", action="store_true", help="转换后直接推送到微信草稿箱")
     args = parser.parse_args()
+
+    if args.publish:
+        require_confirmation(args.file)
+        expected = confirm_path(args.file).name.replace(".confirm.json", ".wechat.html")
+        if args.output and Path(args.output).name != expected:
+            parser.error(f"--publish 时输出文件名必须是 {expected}（与源稿件同名），否则会用到别的稿件的确认记录")
     
     # 转换
     output_path = convert_file(
