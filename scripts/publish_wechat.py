@@ -54,10 +54,9 @@ def load_env():
 
 
 # ── 动笔前确认检查（#18）─────────────────────────────────────────────────
-CONFIRM_HELP = """推草稿（新建或更新）前，稿件旁必须有确认记录，缺文件或缺字段就不推，没有跳过参数。
-文件名：稿件名去掉 .wechat.html / .html / .htm / .md，加 .confirm.json，放在同一目录；
+CONFIRM_HELP = """推草稿（新建或更新）前，交给本脚本的文件旁必须有确认记录，缺文件或缺字段就不推，没有跳过参数。
+文件名：该文件名去掉 .wechat.html / .html / .htm / .md，加 .confirm.json，放在同一目录；
   例 post.wechat.html、post.md → post.confirm.json
-  贴图版是图片目录名加 .confirm.json，放在该目录旁边；例 cards/ → cards.confirm.json
 内容（四项都必填，都是字符串；消息编号只含数字，时间带时区）：
   {"thesis": "一句话主旨", "opening": "开头样稿",
    "approved_message_id": "12345", "approved_at": "2027-01-01T12:00:00+09:00"}
@@ -66,10 +65,9 @@ CONFIRM_FIELDS = ("thesis", "opening", "approved_message_id", "approved_at")
 
 
 def confirm_path(manuscript):
-    """稿件（文件或贴图目录）对应的确认记录路径"""
+    """最终交给本脚本的文件对应的确认记录路径"""
     path = Path(manuscript).resolve()
-    name = path.name if path.is_dir() else re.sub(r"(\.wechat)?\.(html?|md)$", "", path.name)
-    return path.with_name(name + ".confirm.json")
+    return path.with_name(re.sub(r"(\.wechat\.html|\.html?|\.md)$", "", path.name) + ".confirm.json")
 
 
 def valid_confirm_field(key, value):

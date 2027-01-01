@@ -144,15 +144,12 @@ def test_multi_mode_checks_every_file(monkeypatch, capsys, api, article):
     assert "second.confirm.json" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("name", ["post.md", "post.html", "post.htm", "post.wechat.html"])
-def test_record_name_for_files(tmp_path, name):
-    assert pw.confirm_path(tmp_path / name) == tmp_path.resolve() / "post.confirm.json"
-
-
-def test_record_name_for_card_directory(tmp_path):
-    cards = tmp_path / "2027-01-01-cards"
-    cards.mkdir()
-    assert pw.confirm_path(cards) == tmp_path.resolve() / "2027-01-01-cards.confirm.json"
+@pytest.mark.parametrize("name,record", [
+    ("post.html", "post"), ("post.htm", "post"), ("post.md", "post"), ("post.wechat.html", "post"),
+    ("post.wechat.htm", "post.wechat"), ("post.wechat.md", "post.wechat"),
+])
+def test_record_name(tmp_path, name, record):
+    assert pw.confirm_path(tmp_path / name) == tmp_path.resolve() / f"{record}.confirm.json"
 
 
 def test_help_states_record_rule(monkeypatch, capsys):
@@ -160,7 +157,7 @@ def test_help_states_record_rule(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         pw.main()
     out = capsys.readouterr().out
-    assert ".confirm.json" in out
+    assert ".confirm.json" in out and "目录名" not in out
     assert all(field in out for field in RECORD)
 
 
@@ -178,6 +175,10 @@ def test_wrappers_exit_nonzero_when_blocked(tmp_path, cmd):
     assert "post.confirm.json" in r.stdout + r.stderr
 
 
+class StopBeforeCredentials(Exception):
+    pass
+
+
 @pytest.fixture
 def outbound(monkeypatch):
     """拦下包装脚本的所有子进程和联网，按顺序记录。"""
@@ -185,12 +186,20 @@ def outbound(monkeypatch):
 
     def fake_run(cmd, **kwargs):
         calls.append(Path(cmd[1]).name)
+        if calls[-1] == "publish_wechat.py":  # 真跑它的参数解析和确认检查，停在读凭证之前
+            monkeypatch.setattr(sys, "argv", cmd[1:])
+            with pytest.raises(StopBeforeCredentials):
+                pw.main()
         return subprocess.CompletedProcess(cmd, 0, stdout="ID: G1\nURL: u\nDraft created: W1\n", stderr="")
 
     def fake_urlopen(*args, **kwargs):
         calls.append("urlopen")
         return FakeResponse({})
 
+    def stop():
+        raise StopBeforeCredentials
+
+    monkeypatch.setattr(pw, "load_env", stop)
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(pw.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(publish_blog, "ensure_ghost_browser", lambda: calls.append("ghost_browser"))
@@ -199,79 +208,67 @@ def outbound(monkeypatch):
     return calls
 
 
-@pytest.fixture
-def source(tmp_path):
-    f = tmp_path / "new.html"
-    f.write_text('<html><body><div class="page"><h1>标题</h1><p>正文</p></div></body></html>', encoding="utf-8")
-    return f
+PAGE = '<html><body><div class="page"><h1>标题</h1><p>正文</p></div></body></html>'
 
 
-def run_blog(monkeypatch, source, *targets):
+def run_wrapper(monkeypatch, tmp_path, tool, name, *extra):
+    source = tmp_path / name
+    source.write_text(PAGE, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(publish_blog, "generate_ghost_html", lambda html: html)
-    monkeypatch.setattr(sys, "argv", ["publish_blog.py", str(source), "--slug", "new", *targets])
-    publish_blog.main()
+    slug = ["--slug", "post"] if tool is publish_blog else []
+    monkeypatch.setattr(sys, "argv", [tool.__name__, str(source), *slug, *extra])
+    tool.main()
 
 
-@pytest.mark.parametrize("targets", [["--all"], ["--wechat"], ["--ghost", "--wechat"]])
-def test_blog_with_wechat_stops_before_anything(monkeypatch, capsys, outbound, source, targets):
+# 包装入口交出去的文件是「源稿件换成 .wechat.html」或 -o 指定的路径，记录只按它来算
+SOURCES = [("post.html", "post"), ("post.htm", "post"), ("post.md", "post"), ("post.wechat.html", "post.wechat"),
+           ("post.wechat.htm", "post.wechat"), ("post.wechat.md", "post.wechat")]
+WRAPPER_CASES = [(publish_blog, name, [target], record) for name, record in SOURCES for target in ("--all", "--wechat")]
+WRAPPER_CASES += [(ghost_to_wechat, name, ["--publish"], record) for name, record in SOURCES]
+WRAPPER_CASES += [(ghost_to_wechat, "post.html", ["--publish", "-o", out], record) for out, record in [
+    ("out/post.wechat.html", "out/post"), ("out/other.wechat.html", "out/other"), ("other.wechat.htm", "other.wechat")]]
+
+
+@pytest.mark.parametrize("tool,name,extra,record", WRAPPER_CASES)
+def test_wrapper_without_record_does_nothing(monkeypatch, capsys, tmp_path, outbound, tool, name, extra, record):
+    (tmp_path / "out").mkdir()
+    for decoy in {"post", "post.wechat", "unrelated"} - {record}:
+        write_record(tmp_path / f"{decoy}.confirm.json")
+    before = {*tmp_path.rglob("*"), tmp_path / name}
     with pytest.raises(SystemExit) as e:
-        run_blog(monkeypatch, source, *targets)
+        run_wrapper(monkeypatch, tmp_path, tool, name, *extra)
     assert e.value.code == 1
-    assert outbound == []
-    assert list(source.parent.iterdir()) == [source]
-    assert "new.confirm.json" in capsys.readouterr().err
+    assert outbound == []  # Ghost 和微信推送都是 0 次
+    assert set(tmp_path.rglob("*")) == before
+    assert f"{tmp_path.resolve() / record}.confirm.json" in capsys.readouterr().err
 
 
-def test_blog_all_with_record_pushes_both(monkeypatch, outbound, source):
-    write_record(source.parent / "new.confirm.json")
-    run_blog(monkeypatch, source, "--all")
-    assert outbound == ["ghost_browser", "ghost_auto_publish.py", "publish_wechat.py"]
+@pytest.mark.parametrize("tool,name,extra,record", WRAPPER_CASES)
+def test_wrapper_checks_same_record_as_publish_wechat(monkeypatch, tmp_path, outbound, tool, name, extra, record):
+    (tmp_path / "out").mkdir()
+    write_record(tmp_path / f"{record}.confirm.json")
+    checked = []
+    for module in (tool, pw):
+        def spy(path, module=module, real=pw.require_confirmation):
+            checked.append((module, pw.confirm_path(path)))
+            real(path)
+        monkeypatch.setattr(module, "require_confirmation", spy)
+    try:
+        run_wrapper(monkeypatch, tmp_path, tool, name, *extra)
+    except SystemExit as e:
+        assert e.code == 0
+    expected = tmp_path.resolve() / f"{record}.confirm.json"
+    assert checked == [(tool, expected), (pw, expected)]
+    ghost = ["ghost_browser", "ghost_auto_publish.py"] if "--all" in extra else []
+    assert outbound == [*ghost, "publish_wechat.py"]
 
 
-def test_blog_ghost_only_needs_no_record(monkeypatch, outbound, source):
-    run_blog(monkeypatch, source, "--ghost")
-    assert outbound == ["ghost_browser", "ghost_auto_publish.py"]
-
-
-def run_convert(monkeypatch, source, *extra):
-    monkeypatch.setattr(sys, "argv", ["ghost_to_wechat.py", str(source), *extra])
-    ghost_to_wechat.main()
-
-
-def test_convert_publish_checks_source_before_converting(monkeypatch, capsys, outbound, source):
-    write_record(source.parent / "old.confirm.json")
-    out = source.parent / "old.wechat.html"
-    with pytest.raises(SystemExit) as e:
-        run_convert(monkeypatch, source, "--publish", "-o", str(out))
-    assert e.value.code == 1
-    assert outbound == [] and not out.exists()
-    assert "new.confirm.json" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("name", ["old.wechat.html", "new.html", "new-v2.wechat.html"])
-def test_convert_publish_rejects_other_output_name(monkeypatch, outbound, source, name):
-    write_record(source.parent / "new.confirm.json")
-    write_record(source.parent / "old.confirm.json")
-    before = source.read_text(encoding="utf-8")
-    with pytest.raises(SystemExit) as e:
-        run_convert(monkeypatch, source, "--publish", "-o", str(source.parent / name))
-    assert e.value.code not in (0, None)
-    assert outbound == []
-    assert source.read_text(encoding="utf-8") == before
-    assert not (source.parent / "old.wechat.html").exists()
-
-
-@pytest.mark.parametrize("extra", [[], ["-o", "new.wechat.html"]])
-def test_convert_publish_with_record_reaches_push(monkeypatch, outbound, source, extra):
-    monkeypatch.chdir(source.parent)
-    write_record(source.parent / "new.confirm.json")
-    with pytest.raises(SystemExit) as e:
-        run_convert(monkeypatch, source, "--publish", *extra)
-    assert e.value.code == 0
-    assert outbound == ["publish_wechat.py"]
-
-
-def test_convert_without_publish_needs_no_record(monkeypatch, outbound, source):
-    out = source.parent / "anything.html"
-    run_convert(monkeypatch, source, "-o", str(out))
-    assert out.exists() and outbound == []
+@pytest.mark.parametrize("tool,extra,calls", [
+    (publish_blog, ["--ghost"], ["ghost_browser", "ghost_auto_publish.py"]),
+    (publish_blog, ["--all", "--dry-run"], []),
+    (ghost_to_wechat, ["-o", "x.html"], []),
+])
+def test_wrapper_without_wechat_push_needs_no_record(monkeypatch, tmp_path, outbound, tool, extra, calls):
+    run_wrapper(monkeypatch, tmp_path, tool, "post.html", *extra)
+    assert outbound == calls
