@@ -244,6 +244,21 @@ def test_wrapper_without_record_does_nothing(monkeypatch, capsys, tmp_path, outb
     assert f"{tmp_path.resolve() / record}.confirm.json" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("field", list(RECORD))
+@pytest.mark.parametrize("tool,extra", [(publish_blog, ["--all"]), (publish_blog, ["--wechat"]),
+                                        (ghost_to_wechat, ["--publish"])])
+def test_wrapper_with_missing_field_does_nothing(monkeypatch, capsys, tmp_path, outbound, tool, extra, field):
+    record = {k: v for k, v in RECORD.items() if k != field}
+    (tmp_path / "post.confirm.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    before = {*tmp_path.rglob("*"), tmp_path / "post.html"}
+    with pytest.raises(SystemExit) as e:
+        run_wrapper(monkeypatch, tmp_path, tool, "post.html", *extra)
+    assert e.value.code == 1
+    assert outbound == []
+    assert set(tmp_path.rglob("*")) == before
+    assert field in capsys.readouterr().err.splitlines()[0]
+
+
 @pytest.mark.parametrize("tool,name,extra,record", WRAPPER_CASES)
 def test_wrapper_checks_same_record_as_publish_wechat(monkeypatch, tmp_path, outbound, tool, name, extra, record):
     (tmp_path / "out").mkdir()

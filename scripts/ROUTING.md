@@ -16,6 +16,7 @@
 | `ghost_auto_publish.py` | `workspace-ghost/scripts/ghost_auto_publish.py` | Ghost 文章发布（CDP 方式）|
 | `publish_wechat.py` | `workspace-ghost/scripts/publish_wechat.py` | 微信公众号草稿推送 |
 | `publish_blog.py` | `workspace-ghost/scripts/publish_blog.py` | 博客发布流程脚本 |
+| `publish_newspic.py` | `workspace-ghost/scripts/publish_newspic.py` | 微信贴图（newspic）草稿推送 |
 
 ---
 
@@ -25,6 +26,7 @@
 /Users/dljapan/.openclaw/workspace/scripts/ghost_to_wechat_body.py  ← 副本
 /Users/dljapan/.openclaw/workspace/scripts/ghost_auto_publish.py     ← 副本
 /Users/dljapan/.openclaw/workspace/scripts/publish_wechat.py         ← 副本
+/Users/dljapan/.openclaw/workspace/personal-brand/skills/wechat-article/scripts/publish_newspic.py  ← 副本
 ```
 
 **正确流程**：需要改 → 在本仓库（ghost-content-tools）开 PR → Merge → 同步副本
