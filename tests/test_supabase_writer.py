@@ -1,6 +1,8 @@
 """supabase_writer 的返回约定（#25，线上版并回）。全程假客户端、假凭证，不连库、不读真实配置。"""
 
+import io
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -13,13 +15,15 @@ import supabase_writer as sw
 
 
 class FakeDB:
-    """假客户端：记录写操作；rows 是查询返回的已有记录，error 非空时每次执行都抛它。"""
+    """假客户端：记录写操作；rows 是查询返回的已有记录，error 非空时每次执行都抛它。
+
+    update 返回改到的行，默认同 rows；lost=True 模拟查到之后记录没了，更新 0 行。"""
 
     def __init__(self, rows=(), error=None):
-        self.rows, self.error, self.writes = list(rows), error, []
+        self.rows, self.error, self.writes, self.lost = list(rows), error, [], False
 
     def table(self, name):
-        self.name = name
+        self.name, self.updating = name, False
         return self
 
     def insert(self, row):
@@ -28,6 +32,7 @@ class FakeDB:
 
     def update(self, row):
         self.writes.append(("update", self.name, row))
+        self.updating = True
         return self
 
     def select(self, *args):
@@ -35,10 +40,13 @@ class FakeDB:
 
     eq = limit = select
 
+    def order(self, *args, **kwargs):
+        return self
+
     def execute(self):
         if self.error:
             raise self.error
-        return types.SimpleNamespace(data=self.rows)
+        return types.SimpleNamespace(data=[] if self.updating and self.lost else self.rows)
 
 
 @pytest.fixture
@@ -108,23 +116,121 @@ def test_upsert_by_slug(db):
     ]
 
 
-def test_credential_fallback_warns_type_only(monkeypatch, capsys):
-    class FakeVault:
-        def get(self, key):
-            raise LookupError("fake-vault-detail")
+@pytest.mark.parametrize("name", ["write_content_post", "upsert_content_post_by_slug"])
+def test_zero_row_update_raises(db, capsys, name):
+    db.rows, db.lost = [{"id": 1, "ghost_id": "G1"}], True
+    with pytest.raises(RuntimeError, match="0 行"):
+        getattr(sw, name)(POST)
+    out, err = capsys.readouterr()
+    assert "已更新" not in out
+    assert "0 行" in err  # 外层只打印错误类型，原因要在这里说
 
-    def fake_open(*args, **kwargs):
-        raise PermissionError("fake-env-detail")
 
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.setitem(sys.modules, "supabase", types.SimpleNamespace(
-        create_client=lambda *a: pytest.fail("没有凭证不该建连接")))
-    monkeypatch.setitem(sys.modules, "scripts", types.ModuleType("scripts"))
-    monkeypatch.setitem(sys.modules, "scripts.vault_api", types.SimpleNamespace(vault=FakeVault()))
-    monkeypatch.setattr(sw, "open", fake_open, raising=False)
-    monkeypatch.delenv("SUPABASE_URL", raising=False)
-    monkeypatch.delenv("SUPABASE_KEY", raising=False)
+def test_picks_update_returns_true_or_false(db, capsys):
+    db.rows = [{"id": 1}]
+    assert sw.update_picks_tracking("600000", {"status": "closed"}) is True
+    capsys.readouterr()
+    db.lost = True
+    assert sw.update_picks_tracking("600000", {"status": "closed"}) is False
+    out, err = capsys.readouterr()
+    assert "更新成功" not in out and "0 行" in err
+
+
+def test_insert_without_returned_rows_still_succeeds(db, score):
+    """只有更新看行数；vc 的测试替身 insert 后 execute() 返回 None。"""
+    db.execute = lambda: None
+    assert sw.write_eval_score(score) is True
+
+
+TELEMETRY = {
+    "write_hypothesis_verification": ({},),
+    "write_picks_tracking": ({},),
+    "update_picks_tracking": ("600000", {}),
+    "write_mistake_log": ("s", "r", "c", "f"),
+    "write_skill_usage": ("skill",),
+    "write_improvement_log": ("a", "v1", "v2", [], {}, ""),
+    "write_arti_requirement": ({"title": "t"},),
+    "write_arti_delivery": ({},),
+}
+
+
+@pytest.mark.parametrize("name", TELEMETRY)
+def test_telemetry_failure_returns_false_with_type_only(db, capsys, name):
+    """连接在第一次请求时才真正建立，断网也是在这里报出来。"""
+    db.error = ConnectionError("fake-db-detail")
+    assert getattr(sw, name)(*TELEMETRY[name]) is False
+    err = capsys.readouterr().err
+    assert "ConnectionError" in err and "fake-db-detail" not in err
+
+
+DOTENV = "# c\nSUPABASE_URL='file-url'\nSUPABASE_KEY=\"file-key\"\n"
+ENV, FILE = ("env-url", "env-key"), ("file-url", "file-key")
+
+
+@pytest.fixture
+def sources(monkeypatch):
+    """两个凭证来源都换成替身：dotenv 是 .env 的内容（None = 没有文件），env 是 (url, key)；返回 create_client 收到的参数。"""
+    def setup(dotenv, env=(None, None), create=None):
+        used = []
+
+        def fake_open(*args, **kwargs):
+            if dotenv is None:
+                raise FileNotFoundError("fake-env-detail")
+            return io.StringIO(dotenv)
+
+        monkeypatch.setitem(sys.modules, "supabase", types.SimpleNamespace(
+            create_client=create or (lambda *a: used.append(a) or "client")))
+        monkeypatch.setattr(sw, "open", fake_open, raising=False)
+        for name, value in zip(("SUPABASE_URL", "SUPABASE_KEY"), env):
+            monkeypatch.delenv(name, raising=False)
+            if value:
+                monkeypatch.setenv(name, value)
+        return used
+    return setup
+
+
+@pytest.mark.parametrize("dotenv,env,expected", [
+    (DOTENV, ENV, FILE),
+    ("SUPABASE_URL=file-url\n", ENV, ENV),
+    ("SUPABASE_KEY=file-key\n", ENV, ENV),
+    (None, ENV, ENV),  # CI：没有 .env 文件
+])
+def test_url_and_key_come_from_one_source(sources, dotenv, env, expected):
+    used = sources(dotenv, env)
+    assert sw._get_client() == "client"
+    assert used == [expected]
+
+
+def test_env_mixed_by_load_dotenv_loses_to_file(sources, tmp_path):
+    from dotenv import load_dotenv
+
+    used = sources(DOTENV, ("env-url", None))
+    env_file = tmp_path / ".env"
+    env_file.write_text(DOTENV, encoding="utf-8")
+    try:
+        load_dotenv(env_file, override=False)
+        assert (os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"]) == ("env-url", "file-key")
+        assert sw._get_client() == "client"
+    finally:
+        os.environ.pop("SUPABASE_KEY", None)
+    assert used == [FILE]
+
+
+@pytest.mark.parametrize("dotenv,env", [(None, (None, None)), ("SUPABASE_URL=file-url\n", (None, "env-key"))])
+def test_no_complete_pair_warns_and_returns_none(sources, capsys, dotenv, env):
+    used = sources(dotenv, env)
+    assert sw._get_client() is None and used == []
+    err = capsys.readouterr().err
+    assert "SUPABASE_URL" in err and "SUPABASE_KEY" in err  # 说明缺什么
+    assert ("FileNotFoundError" in err) == (dotenv is None)
+    assert not any(value in err for value in ("fake-env-detail", "file-url", "env-key"))
+
+
+def test_connection_failure_prints_type_only(sources, capsys):
+    def create(*args):
+        raise ConnectionError("fake-db-detail")
+
+    sources(DOTENV, create=create)
     assert sw._get_client() is None
     err = capsys.readouterr().err
-    assert "LookupError" in err and "PermissionError" in err
-    assert "fake-vault-detail" not in err and "fake-env-detail" not in err
+    assert "ConnectionError" in err and "fake-db-detail" not in err

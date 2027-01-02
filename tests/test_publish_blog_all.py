@@ -30,8 +30,8 @@ def blog(monkeypatch, tmp_path):
             reply = {"ghost_auto_publish.py": ghost, "publish_wechat.py": wechat}[name]
             if isinstance(reply, Exception):
                 raise reply
-            code, out = reply
-            return subprocess.CompletedProcess(cmd, code, stdout=out, stderr="")
+            code, out, err = (*reply, "")[:3]
+            return subprocess.CompletedProcess(cmd, code, stdout=out, stderr=err)
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("不该启动浏览器"))
@@ -111,3 +111,12 @@ def test_wechat_only_failure_has_no_ghost_hint(blog):
     with pytest.raises(SystemExit) as e:
         blog("--wechat", wechat=(1, ""))
     assert e.value.code == "❌ 微信草稿未推送，中止"
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_ghost_stderr_is_forwarded(blog, capsys, code):
+    try:
+        blog("--ghost", ghost=(code, GHOST_OUT, "[WARN] .env 读取凭证失败：PermissionError\n"))
+    except SystemExit:
+        assert code == 1
+    assert capsys.readouterr().out.count("[WARN] .env 读取凭证失败：PermissionError") == 1

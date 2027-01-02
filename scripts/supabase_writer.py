@@ -19,10 +19,9 @@ from pathlib import Path
 def _get_client():
     """获取 Supabase client，失败返回 None。
 
-    凭证加载三级 fallback（与 supabase_client.py 对齐）：
-      1. VaultClient（优先；vault_api 已在 import 时把 .env 注入 os.environ）
-      2. os.getenv（环境变量）
-      3. 直接读 /Users/dljapan/.openclaw/workspace/.env（防 vault 失效兜底）
+    URL 和 Key 必须来自同一来源，按顺序取第一个成对的：
+      1. 直接读 /Users/dljapan/.openclaw/workspace/.env
+      2. os.getenv（环境变量；没有 .env 文件时用，如 CI）
     """
     try:
         from supabase import create_client
@@ -30,47 +29,44 @@ def _get_client():
         url = None
         key = None
 
-        # 1) VaultClient
+        # 1) 直接读 .env 文件
         try:
-            _workspace = '/Users/dljapan/.openclaw/workspace'
-            if _workspace not in sys.path:
-                sys.path.insert(0, _workspace)
-            from scripts.vault_api import vault as _vault
-            url = _vault.get('supabase_url')
-            key = _vault.get('supabase_key')
+            with open('/Users/dljapan/.openclaw/workspace/.env', 'r') as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if not line or line.startswith('#') or '=' not in line:
+                        continue
+                    k, _, v = line.partition('=')
+                    k = k.strip()
+                    v = v.strip().strip('"').strip("'")
+                    if k == 'SUPABASE_URL' and not url:
+                        url = v
+                    elif k == 'SUPABASE_KEY' and not key:
+                        key = v
         except Exception as e:
-            print(f"[WARN] vault 读取凭证失败：{type(e).__name__}", file=sys.stderr)
+            print(f"[WARN] .env 读取凭证失败：{type(e).__name__}", file=sys.stderr)
 
         # 2) 环境变量
         if not url or not key:
-            url = url or os.getenv('SUPABASE_URL')
-            key = key or os.getenv('SUPABASE_KEY')
-
-        # 3) 直接读 .env 文件（与 supabase_client.py 同款兜底）
-        if not url or not key:
-            try:
-                with open('/Users/dljapan/.openclaw/workspace/.env', 'r') as fh:
-                    for raw in fh:
-                        line = raw.strip()
-                        if not line or line.startswith('#') or '=' not in line:
-                            continue
-                        k, _, v = line.partition('=')
-                        k = k.strip()
-                        v = v.strip().strip('"').strip("'")
-                        if k == 'SUPABASE_URL' and not url:
-                            url = v
-                        elif k == 'SUPABASE_KEY' and not key:
-                            key = v
-            except Exception as e:
-                print(f"[WARN] .env 读取凭证失败：{type(e).__name__}", file=sys.stderr)
+            url = os.getenv('SUPABASE_URL')
+            key = os.getenv('SUPABASE_KEY')
 
         if not url or not key:
-            raise ValueError("SUPABASE_URL or SUPABASE_KEY not set (vault/env/.env all empty)")
+            print("[WARN] Supabase 连接失败：.env 和环境变量都没有成对的 SUPABASE_URL 和 SUPABASE_KEY", file=sys.stderr)
+            return None
 
         return create_client(url, key)
     except Exception as e:
-        print(f"[WARN] Supabase 连接失败：{e}", file=sys.stderr)
+        print(f"[WARN] Supabase 连接失败：{type(e).__name__}", file=sys.stderr)
         return None
+
+
+def _updated(result, label: str) -> bool:
+    """更新是否真的改到了行；0 行时警告并返回 False（记录在查询后被删，或没有更新权限）。"""
+    if result.data:
+        return True
+    print(f"[WARN] {label} 更新了 0 行：记录已不存在，或没有更新权限", file=sys.stderr)
+    return False
 
 
 def write_eval_score(score_json_path: str) -> bool:
@@ -140,7 +136,7 @@ def write_hypothesis_verification(verification: dict) -> bool:
         print(f"[DB] hypothesis_verification 写入成功：{row['report_file'][:30]}")
         return True
     except Exception as e:
-        print(f"[WARN] hypothesis_tracking DB 写入失败：{e}", file=sys.stderr)
+        print(f"[WARN] hypothesis_tracking DB 写入失败：{type(e).__name__}", file=sys.stderr)
         return False
 
 
@@ -157,7 +153,7 @@ def write_picks_tracking(pick: dict) -> bool:
         print(f"[DB] pick 写入成功：{pick.get('ticker')}")
         return True
     except Exception as e:
-        print(f"[WARN] picks_tracking DB 写入失败：{e}", file=sys.stderr)
+        print(f"[WARN] picks_tracking DB 写入失败：{type(e).__name__}", file=sys.stderr)
         return False
 
 
@@ -184,11 +180,13 @@ def update_picks_tracking(ticker: str, updates: dict) -> bool:
             print(f"[WARN] picks_tracking 未找到 {ticker} 的 active 记录", file=sys.stderr)
             return False
         record_id = existing.data[0]["id"]
-        client.table("picks_tracking").update(updates).eq("id", record_id).execute()
+        result = client.table("picks_tracking").update(updates).eq("id", record_id).execute()
+        if not _updated(result, "picks_tracking"):
+            return False
         print(f"[DB] picks_tracking 平仓更新成功：{ticker}")
         return True
     except Exception as e:
-        print(f"[WARN] picks_tracking 平仓更新失败：{e}", file=sys.stderr)
+        print(f"[WARN] picks_tracking 平仓更新失败：{type(e).__name__}", file=sys.stderr)
         return False
 
 
@@ -217,7 +215,7 @@ def write_mistake_log(scene: str, rule_violated: str, root_cause: str, fix: str,
         print(f"[DB] mistake_log 写入成功：{scene[:40]}")
         return True
     except Exception as e:
-        print(f"[WARN] mistake_log DB 写入失败：{e}", file=sys.stderr)
+        print(f"[WARN] mistake_log DB 写入失败：{type(e).__name__}", file=sys.stderr)
         return False
 
 
@@ -275,7 +273,7 @@ def write_skill_usage(skill_name: str, mode: str = None, workspace: str = None,
         print(f"[DB] skill_usage 写入成功：{skill_name} / {_agent}")
         return True
     except Exception as e:
-        print(f"[WARN] skill_usage 写入失败：{e}", file=sys.stderr)
+        print(f"[WARN] skill_usage 写入失败：{type(e).__name__}", file=sys.stderr)
         return False
 
 
@@ -299,7 +297,7 @@ def write_improvement_log(agent: str, from_version: str, to_version: str,
         print(f"[DB] improvement_log 写入成功：{agent} {from_version}→{to_version}")
         return True
     except Exception as e:
-        print(f"[WARN] improvement_log DB 写入失败：{e}", file=sys.stderr)
+        print(f"[WARN] improvement_log DB 写入失败：{type(e).__name__}", file=sys.stderr)
         return False
 
 
@@ -329,7 +327,9 @@ def write_content_post(post: dict) -> None:
             update_fields = {k: v for k, v in post.items() if k in (
                 "status", "ghost_url", "ghost_slug", "title", "word_count", "html_file"
             )}
-            client.table("content_posts").update(update_fields).eq("ghost_id", post["ghost_id"]).execute()
+            result = client.table("content_posts").update(update_fields).eq("ghost_id", post["ghost_id"]).execute()
+            if not _updated(result, "content_post"):
+                raise RuntimeError("content_post 更新了 0 行，写入中断。")
             print(f"[DB] content_post 已更新（status={post.get('status')}）：{post.get('title', '')[:30]}")
             return
     client.table("content_posts").insert(post).execute()
@@ -382,7 +382,9 @@ def upsert_content_post_by_slug(post: dict) -> None:
         new_ghost_id = post.get("ghost_id")
         if new_ghost_id and not str(new_ghost_id).startswith("manual-"):
             update_fields["ghost_id"] = new_ghost_id
-        client.table("content_posts").update(update_fields).eq("ghost_slug", slug).execute()
+        result = client.table("content_posts").update(update_fields).eq("ghost_slug", slug).execute()
+        if not _updated(result, "content_post"):
+            raise RuntimeError("content_post 更新了 0 行，写入中断。")
         print(f"[DB] content_post 已更新（slug={slug}, status={post.get('status')}）")
         return
 
@@ -410,7 +412,7 @@ def write_arti_requirement(req: dict) -> bool:
         print(f"[DB] arti_requirement 写入成功：{req.get('req_id', '')} {req.get('title', '')[:30]}")
         return True
     except Exception as e:
-        print(f"[WARN] arti_requirement DB 写入失败：{e}", file=sys.stderr)
+        print(f"[WARN] arti_requirement DB 写入失败：{type(e).__name__}", file=sys.stderr)
         return False
 
 
@@ -427,7 +429,7 @@ def write_arti_delivery(delivery: dict) -> bool:
         print(f"[DB] arti_delivery 写入成功：{delivery.get('title', '')[:30]}")
         return True
     except Exception as e:
-        print(f"[WARN] arti_delivery DB 写入失败：{e}", file=sys.stderr)
+        print(f"[WARN] arti_delivery DB 写入失败：{type(e).__name__}", file=sys.stderr)
         return False
 
 

@@ -320,3 +320,51 @@ def test_database_status_when_reply_has_none(ghost, article, do_publish, expecte
     ghost.replies["PUT", "posts/"] = Response(body={"posts": [{"id": "G1"}]})
     gp.publish(article, update_id="OLD", do_publish=do_publish)
     assert ghost.rows[0]["status"] == expected
+
+
+def test_cli_unexpected_error_prints_type_only(ghost, article, monkeypatch, capsys):
+    def fail(row):
+        raise ConnectionError("fake-db-detail")
+
+    monkeypatch.setitem(sys.modules, "supabase_writer", types.SimpleNamespace(write_content_post=fail))
+    records = log_records(monkeypatch)
+    with pytest.raises(SystemExit) as e:
+        cli(monkeypatch, article)
+    assert e.value.code == 1
+    out, err = capsys.readouterr()
+    assert "❌ ConnectionError" in out
+    assert "GHOST_POST_ID=G1" in out.splitlines()  # publish_blog 靠它区分「草稿已建、写库失败」
+    assert "fake-db-detail" not in out + err + "".join(records)
+
+
+def test_cli_own_errors_keep_their_message(ghost, article, monkeypatch, capsys):
+    """脚本自己写的提示（状态码、两步验证重跑命令）不是异常原文，要照常打印。"""
+    ghost.replies["POST", "session/"] = Response(403, {"errors": [{"code": "2FA", "message": "server-detail"}]})
+    with pytest.raises(SystemExit):
+        cli(monkeypatch, article)
+    out, err = capsys.readouterr()
+    assert "403 Forbidden" in out and "--draft --otp 6位验证码" in out
+    assert "server-detail" not in out + err
+
+
+def log_records(monkeypatch):
+    """收集日志全文（含异常堆栈）。"""
+    records = []
+    handler = logging.Handler()
+    handler.emit = lambda record: records.append(logging.Formatter().format(record))
+    monkeypatch.setattr(gp.log, "handlers", [*gp.log.handlers, handler])
+    return records
+
+
+@pytest.mark.parametrize("reply,reason", [
+    (Response(404, {"errors": [{"message": "server-detail"}]}), "404 Not Found"),
+    (Response(body={"posts": []}), "not found"),
+    (None, "AttributeError"),  # 意外错误只写类型
+])
+def test_verification_failure_says_why(ghost, article, monkeypatch, reply, reason):
+    ghost.replies["GET", "posts/G1/"] = reply
+    records = log_records(monkeypatch)
+    assert gp.publish(article, do_publish=True)["status"] == "published"  # 文章已发布，核对失败不算发布失败
+    message, = [r for r in records if "核对" in r]
+    assert "已发布" in message and reason in message
+    assert "server-detail" not in message and "NoneType" not in message
