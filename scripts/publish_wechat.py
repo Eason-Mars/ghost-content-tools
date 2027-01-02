@@ -53,6 +53,15 @@ def load_env():
     return env.get("WECHAT_APP_ID"), env.get("WECHAT_APP_SECRET")
 
 
+def require_credentials():
+    """读凭证，缺任何一项就退出（码 1），必须在取 token 之前调用"""
+    app_id, app_secret = load_env()
+    if not app_id or not app_secret:
+        print("❌ Missing WECHAT_APP_ID/WECHAT_APP_SECRET in .env.wechat", file=sys.stderr)
+        sys.exit(1)
+    return app_id, app_secret
+
+
 # ── 动笔前确认检查（#18）─────────────────────────────────────────────────
 CONFIRM_HELP = """推草稿（新建或更新）前，交给本脚本的文件旁必须有确认记录，缺文件或缺字段就不推，没有跳过参数。
 文件名：该文件名去掉 .wechat.html / .html / .htm / .md，加 .confirm.json，放在同一目录；
@@ -245,69 +254,98 @@ def upload_content_image(token, image_path, cache, article_dir):
 
 
 def process_content_images(token, content, article_dir, cache):
-    """扫描 HTML 中的本地图片，上传后替换 src"""
-    # 匹配 src="..." 中的本地路径
-    img_pattern = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
-    
-    def replace_image(match):
+    """扫描 HTML 中的本地图片，上传后替换 src
+
+    使用字符串扫描代替 re.sub，避免 Python 正则在超长 base64 属性上的灾难性回溯。
+    只处理真实标签里的独立 src 属性；data-src 和转义的代码示例（&lt;img ...&gt;）原样不动。
+    """
+    import base64 as b64mod
+    import tempfile
+
+    result = []
+    i = 0
+    data_src = re.compile(r'(?<=\s)src=(["\'])data:image/', re.IGNORECASE)
+
+    while i < len(content):
+        found = data_src.search(content, i)
+        if not found:
+            result.append(content[i:])
+            break
+        pos, quote = found.start(), found.group(1)
+
+        result.append(content[i:pos])
+
+        src_start = pos + 5  # src= + quote = 5 chars
+        tag_start = content.rfind('<', 0, pos)
+        if tag_start == -1 or content.rfind('>', tag_start, pos) != -1:  # 不在标签内
+            result.append(content[pos:src_start])
+            i = src_start
+            continue
+
+        end = content.find(quote, src_start)
+        if end == -1:
+            result.append(content[pos:])
+            break
+
+        src = content[src_start:end]
+        full_attr = content[pos:end+1]
+
+        m = re.match(r'data:image/(\w+);base64,(.+)', src, re.DOTALL)
+        if not m:
+            print(f"⚠️ Unsupported data URI format, skipping")
+            result.append(full_attr)
+            i = end + 1
+            continue
+
+        ext = m.group(1).replace('jpeg', 'jpg')
+        b64data = m.group(2)
+        content_hash = hashlib.md5(b64data.encode()).hexdigest()[:16]
+        cache_key = f"b64_{content_hash}.{ext}"
+
+        if cache.get("images", {}).get(cache_key, {}).get("hash") == content_hash:
+            cached_url = cache["images"][cache_key]["url"]
+            print(f"✅ Base64 image cached: {cached_url[:60]}...")
+            result.append(f'{content[pos:src_start]}{cached_url.replace("http://", "https://")}{quote}')
+            i = end + 1
+            continue
+
+        tmp_path = Path(tempfile.mktemp(suffix=f'.{ext}'))
+        try:
+            tmp_path.write_bytes(b64mod.b64decode(b64data))
+            new_url = upload_content_image(token, tmp_path, cache, article_dir)
+            if new_url:
+                if "images" not in cache:
+                    cache["images"] = {}
+                cache["images"][cache_key] = {"hash": content_hash, "url": new_url}
+                save_cache(article_dir, cache)
+                result.append(f'{content[pos:src_start]}{new_url.replace("http://", "https://")}{quote}')
+            else:
+                result.append(full_attr)
+        except Exception as e:
+            print(f"⚠️ Image upload error: {e}")
+            result.append(full_attr)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        i = end + 1
+
+    processed = ''.join(result)
+
+    # 处理本地路径图片（非 base64）
+    def replace_local_image(match):
         full_match = match.group(0)
-        src = match.group(1)
-        
-        # 跳过已经是 URL 的图片
-        if src.startswith(('http://', 'https://')):
+        src_val = match.group(1)
+        if src_val.startswith(('http://', 'https://', 'data:')):
             return full_match
-        
-        # 处理 base64 图片：提取、存临时文件、上传
-        if src.startswith('data:'):
-            import base64 as b64mod
-            import tempfile
-            # 解析 data:image/png;base64,xxxxx
-            m = re.match(r'data:image/(\w+);base64,(.+)', src, re.DOTALL)
-            if not m:
-                print(f"⚠️ Unsupported data URI format, skipping")
-                return full_match
-            ext = m.group(1).replace('jpeg', 'jpg')
-            b64data = m.group(2)
-            # 用完整内容 hash 做缓存 key（不能只用前200字符，JPEG文件头相同会碰撞）
-            content_hash = hashlib.md5(b64data.encode()).hexdigest()[:16]
-            cache_key = f"b64_{content_hash}.{ext}"
-            if cache.get("images", {}).get(cache_key, {}).get("hash") == content_hash:
-                cached_url = cache["images"][cache_key]["url"]
-                print(f"✅ Base64 image cached: {cached_url[:60]}...")
-                return full_match.replace(src, cached_url)
-            # 写临时文件并上传
-            tmp_path = Path(tempfile.mktemp(suffix=f'.{ext}'))
-            try:
-                tmp_path.write_bytes(b64mod.b64decode(b64data))
-                new_url = upload_content_image(token, tmp_path, cache, article_dir)
-                if new_url:
-                    # 覆盖缓存 key 为 b64 hash
-                    if "images" not in cache:
-                        cache["images"] = {}
-                    cache["images"][cache_key] = {"hash": content_hash, "url": new_url}
-                    save_cache(article_dir, cache)
-                    return full_match.replace(src, new_url)
-            finally:
-                tmp_path.unlink(missing_ok=True)
-            return full_match
-        
-        # 解析本地路径
-        if src.startswith('/'):
-            img_path = Path(src)
-        else:
-            img_path = Path(article_dir) / src
-        
+        img_path = Path(src_val) if src_val.startswith('/') else Path(article_dir) / src_val
         if not img_path.exists():
             print(f"⚠️ Image not found: {img_path}")
             return full_match
-        
-        # 上传并替换
         new_url = upload_content_image(token, img_path, cache, article_dir)
-        if new_url:
-            return full_match.replace(src, new_url)
-        return full_match
-    
-    return img_pattern.sub(replace_image, content)
+        return full_match.replace(src_val, new_url) if new_url else full_match
+
+    local_pattern = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
+    return local_pattern.sub(replace_local_image, processed)
 
 
 # ── Content Processing ──────────────────────────────────────────────────
@@ -525,10 +563,7 @@ def main():
     for f in args.files:
         require_confirmation(f)
 
-    app_id, app_secret = load_env()
-    if not app_id or not app_secret:
-        print("❌ Missing WECHAT_APP_ID/WECHAT_APP_SECRET in .env.wechat", file=sys.stderr)
-        sys.exit(1)
+    app_id, app_secret = require_credentials()
 
     # 确定文章目录（用第一篇文章的目录）
     article_dir = Path(args.files[0]).parent.resolve()
