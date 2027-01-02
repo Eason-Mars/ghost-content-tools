@@ -271,7 +271,7 @@ def test_publish_blog_all_reports_ghost_pushed_then_wechat_stopped(monkeypatch, 
     def fake_run(cmd, **kwargs):
         order.append(Path(cmd[1]).name)
         if order[-1] == "ghost_auto_publish.py":
-            return subprocess.CompletedProcess(cmd, 0, stdout="   ID:     G1\n   URL:    https://ghost.test/p/1\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="GHOST_POST_ID=G1\n   URL:    https://ghost.test/p/1\n", stderr="")
         out, err = io.StringIO(), io.StringIO()
         with monkeypatch.context() as m, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             m.setattr(sys, "argv", [*cmd[1:], "--token", "fake"])

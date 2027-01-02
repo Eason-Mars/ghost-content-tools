@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import publish_blog
 
-GHOST_OUT = "📋 Draft created\n   ID:     G1\n   URL:    https://ghost.test/p/1\n"
+GHOST_OUT = "📋 Draft created\nGHOST_POST_ID=G1\n   ID:     G1\n   URL:    https://ghost.test/p/1\n"
 
 
 @pytest.fixture
@@ -27,7 +27,10 @@ def blog(monkeypatch, tmp_path):
         def fake_run(cmd, **kwargs):
             name = Path(cmd[1]).name
             go.calls.append(name)
-            code, out = {"ghost_auto_publish.py": ghost, "publish_wechat.py": wechat}[name]
+            reply = {"ghost_auto_publish.py": ghost, "publish_wechat.py": wechat}[name]
+            if isinstance(reply, Exception):
+                raise reply
+            code, out = reply
             return subprocess.CompletedProcess(cmd, code, stdout=out, stderr="")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
@@ -55,16 +58,27 @@ def test_db_failure_after_draft_stops(blog, args, verb):
     assert blog.calls == ["ghost_auto_publish.py"]
 
 
-def test_failure_before_draft_is_not_reported_as_draft(tmp_path, monkeypatch):
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
-        cmd, 1, stdout="📝 Title: 谈谈 ID: abc\n❌ Ghost image upload failed\n", stderr=""))
-    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("不该启动浏览器"))
-    assert publish_blog.publish_ghost(tmp_path / "x.html", "post") == {}
-
-
-def test_wechat_failure_after_ghost_says_rerun_wechat_only(blog):
+@pytest.mark.parametrize("args,verb", [(["--all"], "没建成"), (["--ghost"], "没建成"),
+                                       (["--all", "--update-ghost", "G1"], "没更新成")])
+@pytest.mark.parametrize("ghost", [
+    (1, "❌ Ghost login failed (401 Unauthorized)\n"),
+    (1, "📝 Title: 谈谈\n   ID:     abc\n❌ Ghost image upload failed\n"),  # 给人看的 ID 行不算数
+    (1, "📝 Title: GHOST_POST_ID=abc\n❌ Ghost image upload failed\n"),
+    (0, "没有机器标记\n"),
+    PermissionError("fake"),
+], ids=["login", "human-id", "title-marker", "no-marker", "cannot-start"])
+def test_ghost_failure_without_draft_stops(blog, args, verb, ghost):
     with pytest.raises(SystemExit) as e:
-        blog("--all", wechat=(1, ""))
+        blog(*args, ghost=ghost)
+    assert f"Ghost 草稿{verb}" in e.value.code and "写库失败" not in e.value.code
+    assert ("微信未推送" in e.value.code) == ("--all" in args)
+    assert blog.calls == ["ghost_auto_publish.py"]
+
+
+@pytest.mark.parametrize("wechat", [(1, ""), PermissionError("fake")], ids=["exit-1", "cannot-start"])
+def test_wechat_failure_after_ghost_says_rerun_wechat_only(blog, wechat):
+    with pytest.raises(SystemExit) as e:
+        blog("--all", wechat=wechat)
     assert "微信草稿未推送" in e.value.code
     assert "G1" in e.value.code and "--wechat 单独重跑" in e.value.code
 
@@ -75,6 +89,21 @@ def test_wechat_stop_before_push_says_rerun_wechat_only(blog, monkeypatch, name,
     with pytest.raises(SystemExit) as e:
         blog("--all")
     assert "--wechat 单独重跑" in e.value.code
+    assert blog.calls == ["ghost_auto_publish.py"]
+
+
+def test_wechat_file_write_failure_says_rerun_wechat_only(blog, monkeypatch):
+    real = Path.write_text
+
+    def write_text(path, *args, **kwargs):
+        if path.name == "post.wechat.html":
+            raise PermissionError("fake")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+    with pytest.raises(SystemExit) as e:
+        blog("--all")
+    assert "写入失败" in e.value.code and "G1" in e.value.code and "--wechat 单独重跑" in e.value.code
     assert blog.calls == ["ghost_auto_publish.py"]
 
 

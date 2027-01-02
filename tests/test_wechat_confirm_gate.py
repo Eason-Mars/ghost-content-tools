@@ -202,7 +202,7 @@ def outbound(monkeypatch):
             monkeypatch.setattr(sys, "argv", cmd[1:])
             with pytest.raises(StopBeforeCredentials):
                 pw.main()
-        return subprocess.CompletedProcess(cmd, 0, stdout="ID: G1\nURL: u\nDraft created: W1\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="GHOST_POST_ID=G1\nDraft created: W1\n", stderr="")
 
     def fake_urlopen(*args, **kwargs):
         calls.append("urlopen")

@@ -317,15 +317,20 @@ def publish_ghost(ghost_html_path: Path, slug: str, post_id: str = None) -> dict
            str(ghost_html_path), '--slug', slug, '--draft']
     if post_id:
         cmd += ['--update', post_id]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as e:
+        print(f'❌ ghost_auto_publish.py 没能启动: {e}')
+        return {}
     print(result.stdout)
-    id_m  = re.search(r'^\s*ID:\s+(\S+)', result.stdout, re.M)
+    id_m  = re.search(r'^GHOST_POST_ID=(\S+)$', result.stdout, re.M)
     if result.returncode != 0:
         print(result.stderr)
-        # 打印 ID 之后只剩写库会失败：草稿已经在 Ghost 里了
-        return {'id': id_m.group(1), 'db_failed': True} if id_m else {}
-    url_m = re.search(r'URL:\s+(\S+)', result.stdout)
-    return {'id': id_m.group(1) if id_m else '', 'url': url_m.group(1) if url_m else ''}
+    if not id_m:
+        return {}
+    url_m = re.search(r'^\s*URL:\s+(\S+)', result.stdout, re.M)
+    # 打印 ID 之后只剩写库会失败：草稿已经在 Ghost 里了
+    return {'id': id_m.group(1), 'url': url_m.group(1) if url_m else '', 'db_failed': result.returncode != 0}
 
 
 def publish_wechat(wechat_html_path: Path, title: str, media_id: str = None) -> dict:
@@ -333,7 +338,11 @@ def publish_wechat(wechat_html_path: Path, title: str, media_id: str = None) -> 
            str(wechat_html_path), '--title', title, '--author', 'Eason']
     if media_id:
         cmd += ['--update', media_id]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as e:
+        print(f'❌ publish_wechat.py 没能启动: {e}')
+        return {}
     print(result.stdout)
     if result.returncode != 0:
         print(result.stderr)
@@ -405,14 +414,18 @@ def main():
             print('\n🚀 推送 Ghost 草稿...')
             r = publish_ghost(ghost_path, args.slug, args.update_ghost or None)
             done = '已更新' if args.update_ghost else '已建'
-            if r.get('db_failed'):
+            skipped = '，微信未推送' if do_wechat else ''
+            if not r:
+                undone = '没更新成' if args.update_ghost else '没建成'
+                sys.exit(f'❌ Ghost 草稿{undone}（没有收到草稿 ID）{skipped}'
+                         '\n   原因见上面的报错；重跑前先到 Ghost 后台确认一下，避免重复建草稿')
+            if r.pop('db_failed'):
                 target = '--all' if do_wechat else '--ghost'
-                sys.exit(f'❌ Ghost 草稿{done}（{r["id"]}）、写库失败' + ('，微信未推送' if do_wechat else '') +
+                sys.exit(f'❌ Ghost 草稿{done}（{r["id"]}）、写库失败{skipped}'
                          f'\n   修好写库后用 {target} --update-ghost {r["id"]} 重跑，不会重复建草稿')
-            if r.get('url'):
-                results['ghost'] = r
-                rerun_hint = f'\n   Ghost 草稿{done}（{r["id"]}），修好后用 --wechat 单独重跑，不要再跑 --all'
-                print(f'✅ Ghost 完成 → 预览: {r["url"]}')
+            results['ghost'] = r
+            rerun_hint = f'\n   Ghost 草稿{done}（{r["id"]}），修好后用 --wechat 单独重跑，不要再跑 --all'
+            print(f'✅ Ghost 完成 → 预览: {r["url"]}')
 
     # ── 微信 ──────────────────────────────────────────────────────────
     if do_wechat:
@@ -420,10 +433,10 @@ def main():
         print('📱 微信版生成...')
         try:
             wechat_html = generate_wechat_html(source_html, title)
+            wechat_path.write_text(wechat_html, encoding='utf-8')
         except Exception as e:
-            sys.exit(f'❌ 微信版生成失败: {e}{rerun_hint}')
+            sys.exit(f'❌ 微信版生成或写入失败: {e}{rerun_hint}')
 
-        wechat_path.write_text(wechat_html, encoding='utf-8')
         print(f'   → {wechat_path.name} ({len(wechat_html):,} chars)')
 
         print('\n🔍 微信 QC:')

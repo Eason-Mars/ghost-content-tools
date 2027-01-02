@@ -2,6 +2,8 @@
 
 import json
 import logging
+import runpy
+import shlex
 import subprocess
 import sys
 import types
@@ -12,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import ghost_auto_publish as gp
+import publish_blog
 
 BASE = "https://ghost.test"
 API = f"{BASE}/ghost/api/admin/"
@@ -83,7 +86,7 @@ def test_create_draft(ghost, article, capsys):
     assert f'{BASE}/img.png' in html and "data:image" not in html
     assert ghost.rows[0]["ghost_id"] == "G1"
     out = capsys.readouterr().out
-    assert "ID:     G1" in out and f"URL:    {BASE}/p/1" in out  # publish_blog 靠这两行取结果
+    assert "GHOST_POST_ID=G1" in out.splitlines() and f"URL:    {BASE}/p/1" in out  # publish_blog 靠这两行取结果
     assert "fake-pass" not in out
 
 
@@ -122,8 +125,8 @@ def test_two_factor_needs_otp(ghost, article):
 @pytest.mark.parametrize("replies,otp,expected", [
     ({"session/": (401, "")}, "", ["401 Unauthorized"]),
     ({"session/": (403, "")}, "", ["403 Forbidden"]),
-    ({"session/": (403, "2FA")}, "", ["403 Forbidden", "ghost_auto_publish.py", "--otp", "6 位验证码"]),
-    ({"session/verify/": (401, ""), "session/": (403, "2FA")}, "000000", ["401 Unauthorized", "--otp", "最新"]),
+    ({"session/": (403, "2FA")}, "", ["403 Forbidden", "--otp 6位验证码"]),
+    ({"session/verify/": (401, ""), "session/": (403, "2FA")}, "000000", ["401 Unauthorized", "--otp 6位验证码", "最新"]),
 ])
 def test_login_errors_omit_server_body(ghost, article, replies, otp, expected):
     for path, (status, code) in replies.items():
@@ -132,7 +135,7 @@ def test_login_errors_omit_server_body(ghost, article, replies, otp, expected):
     with pytest.raises(RuntimeError) as e:
         gp.publish(article, do_publish=False, otp=otp)
     assert all(text in str(e.value) for text in expected)
-    assert "server-detail" not in str(e.value) and "errors" not in str(e.value)
+    assert "server-detail" not in str(e.value) and '"errors"' not in str(e.value)
 
 
 @pytest.mark.parametrize("name", ["GHOST_EMAIL", "GHOST_PASSWORD"])
@@ -171,3 +174,81 @@ def test_help_describes_session_login(tmp_path):
     assert r.returncode == 0
     assert "JWT" not in r.stdout
     assert "GHOST_EMAIL" in r.stdout and "GHOST_PASSWORD" in r.stdout
+
+
+def cli(monkeypatch, *args):
+    monkeypatch.setattr(sys, "argv", ["ghost_auto_publish.py", *args])
+    runpy.run_path(gp.__file__, run_name="__main__")
+
+
+@pytest.mark.parametrize("extra,status", [([], "draft"), (["--draft"], "draft"), (["--publish"], "published")])
+@pytest.mark.parametrize("update", [[], ["--update", "OLD"]])
+def test_cli_publishes_only_when_asked(ghost, article, monkeypatch, extra, status, update):
+    cli(monkeypatch, article, *extra, *update)
+    sent = [body for method, path, body in ghost.calls if path.startswith("posts/") and method in ("POST", "PUT")]
+    assert [body["posts"][0]["status"] for body in sent] == [status]
+
+
+def test_cli_rejects_draft_with_publish(ghost, article, monkeypatch):
+    with pytest.raises(SystemExit) as e:
+        cli(monkeypatch, article, "--draft", "--publish")
+    assert e.value.code != 0
+    assert ghost.calls == []
+
+
+def test_function_defaults_to_draft(ghost, article):
+    gp.publish(article)
+    assert ghost.calls[-1][2]["posts"][0]["status"] == "draft"
+
+
+@pytest.mark.parametrize("otp", ["", "000000"])
+@pytest.mark.parametrize("update", [None, "OLD"])
+def test_two_factor_hint_is_a_copyable_draft_command(ghost, tmp_path, otp, update):
+    source = tmp_path / "有 空格.html"
+    source.write_text("<h1>标题</h1>", encoding="utf-8")
+    ghost.replies["PUT", "session/verify/"] = Response(401)
+    ghost.replies["POST", "session/"] = Response(403, {"errors": [{"code": "2FA"}]})
+    with pytest.raises(RuntimeError) as e:
+        gp.publish(str(source), slug="my-post", do_publish=True, update_id=update, otp=otp)
+    assert "--publish" not in str(e.value) and "000000" not in str(e.value)
+    command, = [line for line in str(e.value).splitlines() if "ghost_auto_publish.py" in line]
+    assert shlex.split(command) == ["python3", str(Path(gp.__file__).resolve()), str(source), "--slug", "my-post",
+                                    *(["--update", update] if update else []), "--draft", "--otp", "6位验证码"]
+    assert ("下线" in str(e.value)) == bool(update)
+
+
+def test_title_cannot_forge_post_id(ghost, tmp_path, monkeypatch, capsys):
+    """多行标题、标签里夹着机器标记，传图又失败：外层不能当成草稿已建。"""
+    source = tmp_path / "post.html"
+    source.write_text(f'<div class="hero-label">a\nGHOST_POST_ID=tag</div><h1>标题\nGHOST_POST_ID=abc\n</h1>'
+                      f'<img src="{BIG_IMAGE}">', encoding="utf-8")
+    ghost.replies["POST", "images/"] = Response(500)
+    with pytest.raises(RuntimeError, match="image upload"):
+        gp.publish(str(source))
+    out = capsys.readouterr().out
+    assert "GHOST_POST_ID=abc" in out
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, stdout=out, stderr=""))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("不该启动浏览器"))
+    assert not publish_blog.publish_ghost(source, "post").get("id")
+
+
+@pytest.mark.parametrize("method,path,status,update", [
+    ("POST", "images/", 500, None), ("POST", "images/", 200, None), ("POST", "posts/", 422, None),
+    ("GET", "posts/", 404, "OLD"), ("PUT", "posts/", 409, "OLD"),
+])
+def test_api_errors_omit_server_body(ghost, article, method, path, status, update):
+    ghost.replies[method, path] = Response(status, {"errors": [{"message": "server-detail"}]})
+    with pytest.raises(RuntimeError) as e:
+        gp.publish(article, update_id=update)
+    assert str(status) in str(e.value)
+    assert "server-detail" not in str(e.value)
+
+
+def test_non_json_reply_omits_server_body(ghost, article):
+    reply = Response(200)
+    reply.text = "server-detail"
+    reply.json = lambda: json.loads(reply.text)
+    ghost.replies["POST", "posts/"] = reply
+    with pytest.raises(RuntimeError, match="non-JSON") as e:
+        gp.publish(article)
+    assert "server-detail" not in str(e.value)

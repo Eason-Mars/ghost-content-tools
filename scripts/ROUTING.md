@@ -37,9 +37,12 @@
 
 ## 同步微信发布脚本到线上
 
-三个脚本互相依赖，必须一起覆盖：`publish_wechat.py`、`publish_blog.py`、`publish_newspic.py`。
-`ghost_auto_publish.py` 不依赖这三个，可以单独覆盖：2027-01-02 已把线上版并回（#23、#25），与线上只差四处：少一行「只读副本」注释、登录成功日志不写邮箱、命令行帮助改成现在的登录方式、登录失败只报状态码和错误类型（不带服务端正文）。覆盖后发布行为不变。
-覆盖前先 `diff "$W/ghost_auto_publish.py" "$G/ghost_auto_publish.py"`，只差这四处才覆盖；备份、覆盖、核对 sha 的做法同下。
+四个脚本必须一起覆盖：`publish_wechat.py`、`publish_blog.py`、`publish_newspic.py`、`ghost_auto_publish.py`。`publish_blog.py` 只认新版 `ghost_auto_publish.py` 打印的 `GHOST_POST_ID=` 一行，只覆盖前者会把建好的草稿报成「没建成」。
+
+**`ghost_auto_publish.py` 覆盖后默认只建草稿**，正式发布要显式加 `--publish`（#25）。覆盖前先改掉线上文档里靠「不加 `--draft` 就是发布」的命令（清单见 PR #26）。
+已发布的文章用 `--update` 而不加 `--publish`，会被改回草稿（下线）。
+
+覆盖前先 `diff "$W/ghost_auto_publish.py" "$G/ghost_auto_publish.py"`，与线上的差异只应是：少一行「只读副本」注释；登录成功日志不写邮箱；命令行帮助改成现在的登录方式；默认只建草稿、新增 `--publish`；接口报错只报状态码和错误类型；两步验证提示给出重跑命令；多打一行 `GHOST_POST_ID=`，标题和标签压成一行打印。有别的差异就停下比对。
 `supabase_writer.py` 也可以单独覆盖，前提和步骤见下面「同步 supabase_writer.py 到线上」。
 
 以下各步在同一个终端里依次执行。先更新本仓库：`git -C ~/.openclaw/workspace-ghost pull --ff-only`
@@ -51,7 +54,7 @@ G=~/.openclaw/workspace-ghost/scripts
 W=~/.openclaw/workspace/scripts
 N=~/.openclaw/workspace/personal-brand/skills/wechat-article/scripts
 B=~/.openclaw/backups/wechat-sync-$(date +%Y%m%d-%H%M%S)
-mkdir -p ~/.openclaw/backups && mkdir "$B" && cp -p "$W/publish_wechat.py" "$W/publish_blog.py" "$N/publish_newspic.py" "$B/" && echo "$B"
+mkdir -p ~/.openclaw/backups && mkdir "$B" && cp -p "$W/publish_wechat.py" "$W/publish_blog.py" "$W/ghost_auto_publish.py" "$N/publish_newspic.py" "$B/" && echo "$B"
 shasum -a 256 "$B"/*.py
 ```
 
@@ -60,7 +63,7 @@ shasum -a 256 "$B"/*.py
 **2. 覆盖**
 
 ```bash
-cp "$G/publish_wechat.py" "$G/publish_blog.py" "$W/" && cp "$G/publish_newspic.py" "$N/"
+cp "$G/publish_wechat.py" "$G/publish_blog.py" "$G/ghost_auto_publish.py" "$W/" && cp "$G/publish_newspic.py" "$N/"
 ```
 
 **3. 核对**：每个文件的两行 sha 一致；两条缺确认记录的命令都打印「缺确认记录」和 `exit=1`（不联网）
@@ -68,6 +71,7 @@ cp "$G/publish_wechat.py" "$G/publish_blog.py" "$W/" && cp "$G/publish_newspic.p
 ```bash
 shasum -a 256 "$G/publish_wechat.py" "$W/publish_wechat.py"
 shasum -a 256 "$G/publish_blog.py" "$W/publish_blog.py"
+shasum -a 256 "$G/ghost_auto_publish.py" "$W/ghost_auto_publish.py"
 shasum -a 256 "$G/publish_newspic.py" "$N/publish_newspic.py"
 D=$(mktemp -d); echo '<h1>t</h1>' > "$D/t.html"; mkdir "$D/cards"
 python3 "$W/publish_wechat.py" "$D/t.html" --title t; echo "exit=$?"
@@ -77,8 +81,8 @@ python3 "$N/publish_newspic.py" "$D/cards" --title t --caption-file none; echo "
 **4. 恢复**（核对不过或线上出问题时；新开终端要先重设 `W`、`N`，并把 `B` 设成第 1 步打印的路径）
 
 ```bash
-cp -p "$B/publish_wechat.py" "$B/publish_blog.py" "$W/" && cp -p "$B/publish_newspic.py" "$N/"
-shasum -a 256 "$B"/*.py "$W/publish_wechat.py" "$W/publish_blog.py" "$N/publish_newspic.py"
+cp -p "$B/publish_wechat.py" "$B/publish_blog.py" "$B/ghost_auto_publish.py" "$W/" && cp -p "$B/publish_newspic.py" "$N/"
+shasum -a 256 "$B"/*.py "$W/publish_wechat.py" "$W/publish_blog.py" "$W/ghost_auto_publish.py" "$N/publish_newspic.py"
 ```
 
 恢复后备份与线上的 sha 应一致。不要用 `git checkout` 恢复：线上可能有未提交的改动，会一起丢掉。

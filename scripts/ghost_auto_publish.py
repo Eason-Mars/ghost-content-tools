@@ -9,7 +9,10 @@ ghost_auto_publish.py — Ghost 自动发布（Session Auth，无 API Key，无�
 4. mobiledoc HTML Card 创建；更新时自动检测 lexical/mobiledoc
 
 用法:
-  python3 ghost_auto_publish.py <html_file> --slug <short-slug> [--draft] [--update POST_ID]
+  python3 ghost_auto_publish.py <html_file> --slug <short-slug> [--update POST_ID]            # 只建/更新草稿（默认）
+  python3 ghost_auto_publish.py <html_file> --slug <short-slug> [--update POST_ID] --publish  # 正式发布
+
+  注意：--update 一篇已发布的文章而不加 --publish，会把它改回草稿（下线）。
 
 环境变量（从 .env.ghost 自动加载）:
   GHOST_EMAIL     Ghost 账号邮箱（必填）
@@ -30,6 +33,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import sys
 from http.client import responses
 from pathlib import Path
@@ -150,18 +154,18 @@ def _api_url(base: str, path: str) -> str:
 
 
 def _status(resp: requests.Response) -> str:
-    """状态码 + 标准错误类型；登录报错只用它，不拼服务端正文。"""
+    """状态码 + 标准错误类型；Ghost 接口报错只用它，不拼服务端正文。"""
     return f"{resp.status_code} {responses.get(resp.status_code, 'Unknown')}"
 
 
-def _ghost_login(base_url: str, otp: str = "") -> requests.Session:
+def _ghost_login(base_url: str, otp: str = "", otp_hint: str = "") -> requests.Session:
     """用 email + password 登录 Ghost，返回带 session cookie 的 requests.Session。
 
     Ghost Admin API session auth（免费，无需 Custom Integration）：
     POST /ghost/api/admin/session/ → 响应头 set-cookie: ghost-admin-api-session=...
     后续所有请求携带此 cookie + Accept-Version header 即可。
 
-    如果 Ghost 检测到新设备并触发 2FA，需传入 otp（6位验证码）。
+    如果 Ghost 检测到新设备并触发 2FA，需传入 otp（6位验证码）；otp_hint 是报错里给出的重跑命令。
     2FA 流程：先登录拿到 cookie，再 PUT /ghost/api/admin/session/verify/ 提交验证码。
     """
     email = os.environ.get("GHOST_EMAIL", "").strip()
@@ -189,8 +193,7 @@ def _ghost_login(base_url: str, otp: str = "") -> requests.Session:
         if "2FA" in body_text or "verify" in body_text.lower():
             if not otp:
                 raise RuntimeError(
-                    f"Ghost 登录需要两步验证（{_status(resp)}）：取得 6 位验证码后，"
-                    "直接运行 ghost_auto_publish.py 并加 --otp <6位验证码>"
+                    f"Ghost 登录需要两步验证（{_status(resp)}）。取得验证码后，替换下面命令末尾再运行：\n{otp_hint}"
                 )
             # 提交 OTP：PUT /ghost/api/admin/session/verify/
             verify_url = _api_url(base_url, "session/verify/")
@@ -201,7 +204,7 @@ def _ghost_login(base_url: str, otp: str = "") -> requests.Session:
                 timeout=HTTP_TIMEOUT,
             )
             if not v_resp.ok:
-                raise RuntimeError(f"Ghost 两步验证失败（{_status(v_resp)}）：请用最新的验证码加 --otp 重新运行")
+                raise RuntimeError(f"Ghost 两步验证失败（{_status(v_resp)}）。请用最新的验证码，替换下面命令末尾再运行：\n{otp_hint}")
             log.info("Ghost 2FA 验证成功")
         else:
             raise RuntimeError(f"Ghost login failed ({_status(resp)})")
@@ -219,14 +222,13 @@ def _ghost_login(base_url: str, otp: str = "") -> requests.Session:
 def _api_call(method: str, url: str, session: requests.Session, *, expect_json: bool = True, timeout: int = HTTP_TIMEOUT, **kwargs) -> dict:
     resp = session.request(method, url, timeout=timeout, **kwargs)
     if not resp.ok:
-        body = (resp.text or "")[:400]
-        raise RuntimeError(f"Ghost API {method} {url} → {resp.status_code}: {body}")
+        raise RuntimeError(f"Ghost API {method} {url} → {_status(resp)}")
     if not expect_json:
         return {}
     try:
         return resp.json()
     except ValueError as e:
-        raise RuntimeError(f"Ghost API {method} {url} returned non-JSON: {resp.text[:200]}") from e
+        raise RuntimeError(f"Ghost API {method} {url} returned non-JSON ({_status(resp)})") from e
 
 
 def upload_image_bytes(base_url: str, session: requests.Session, data: bytes, filename: str, mime: str) -> str:
@@ -235,10 +237,10 @@ def upload_image_bytes(base_url: str, session: requests.Session, data: bytes, fi
     fields = {"ref": filename}
     resp = session.post(url, files=files, data=fields, timeout=HTTP_TIMEOUT_UPLOAD)
     if not resp.ok:
-        raise RuntimeError(f"Ghost image upload {filename} → {resp.status_code}: {resp.text[:300]}")
+        raise RuntimeError(f"Ghost image upload {filename} → {_status(resp)}")
     payload = resp.json()
     if not payload.get("images") or not payload["images"][0].get("url"):
-        raise RuntimeError(f"Ghost image upload {filename} returned no URL: {json.dumps(payload)[:200]}")
+        raise RuntimeError(f"Ghost image upload {filename} returned no URL ({_status(resp)})")
     return payload["images"][0]["url"]
 
 
@@ -288,14 +290,20 @@ def update_post(base_url: str, session: requests.Session, post_id: str, post: di
 
 # ── Orchestration ─────────────────────────────────────────────────────────
 
-def publish(html_path: str, slug: str = None, do_publish: bool = True, update_id: str = None, otp: str = "") -> dict:
+def publish(html_path: str, slug: str = None, do_publish: bool = False, update_id: str = None, otp: str = "") -> dict:
     base_url = os.environ.get("GHOST_URL", os.environ.get("GHOST_ADMIN_URL", DEFAULT_ADMIN_URL)).strip() or DEFAULT_ADMIN_URL
     print(f"🔑 Logging in to Ghost: {base_url}")
-    session = _ghost_login(base_url, otp=otp)
+    retry = ["python3", str(Path(__file__).resolve()), str(Path(html_path).resolve())]
+    retry += (["--slug", slug] if slug else []) + (["--update", update_id] if update_id else [])
+    otp_hint = f"  {shlex.join(retry)} --draft --otp 6位验证码"
+    if update_id:
+        otp_hint += "\n  （会把文章设为草稿；如果它已经正式发布，会下线）"
+    session = _ghost_login(base_url, otp=otp, otp_hint=otp_hint)
 
     content = extract_content(html_path)
-    print(f"📝 Title: {content['title']}")
-    print(f"🏷️  Tag: {content['tag']}")
+    # 压成一行：标题、标签里的换行不能造出一行假的 GHOST_POST_ID=
+    print(f"📝 Title: {' '.join(content['title'].split())}")
+    print(f"🏷️  Tag: {' '.join(content['tag'].split())}")
     print(f"🖼️  Images: {len(content['img_data_list'])}")
 
     uploaded_urls = []
@@ -370,6 +378,7 @@ def publish(html_path: str, slug: str = None, do_publish: bool = True, update_id
     }
 
     print(f"\n{'🟢' if do_publish else '📋'} {'Published' if do_publish else 'Draft created'}")
+    print(f"GHOST_POST_ID={out['id']}")  # 机器标记：publish_blog.py 只认这一行
     print(f"   ID:     {out['id']}")
     print(f"   URL:    {out['url']}")
     print(f"   Slug:   {out['slug']}")
@@ -417,8 +426,10 @@ if __name__ == "__main__":
     parser.add_argument("html_file", help="Blog HTML file path")
     parser.add_argument("--slug", help="Custom short slug")
     parser.add_argument("--otp", default="", help="Ghost 2FA 6-digit verification code (if required)")
-    parser.add_argument("--draft", action="store_true", help="Create as draft (default: publish)")
-    parser.add_argument("--update", metavar="POST_ID", help="Update existing post by ID")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--draft", action="store_true", help="Create as draft (this is the default)")
+    mode.add_argument("--publish", action="store_true", help="Publish for real (default: draft only)")
+    parser.add_argument("--update", metavar="POST_ID", help="Update existing post by ID (without --publish a live post goes back to draft)")
     args = parser.parse_args()
 
     if not Path(args.html_file).exists():
@@ -426,7 +437,7 @@ if __name__ == "__main__":
         sys.exit(1)
 
     try:
-        publish(args.html_file, slug=args.slug, do_publish=not args.draft, update_id=args.update, otp=args.otp)
+        publish(args.html_file, slug=args.slug, do_publish=args.publish, update_id=args.update, otp=args.otp)
     except Exception as e:
         print(f"\n❌ {e}")
         log.error("publish failed: %s", e, exc_info=True)
