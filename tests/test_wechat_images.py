@@ -93,59 +93,16 @@ def broken_upload(request, monkeypatch):
     return {timeout: "timed out", reject: "40005"}[request.param]
 
 
-@pytest.mark.parametrize("src,name", [(DATA, "第 1 张内嵌图"), ("a.png", "a.png")])
-def test_any_upload_failure_stops(capsys, tmp_path, broken_upload, src, name):
-    (tmp_path / "a.png").write_bytes(b"local")
-    with pytest.raises(SystemExit) as e:
-        process(f'<img src="{src}">', tmp_path)
-    assert e.value.code == 1
-    err = capsys.readouterr().err
-    assert name in err and broken_upload in err
-    assert "1 张正文图片" in err
-
-
-def test_lists_every_failure_and_still_uploads_the_rest(monkeypatch, capsys, tmp_path):
-    def only_second_ok(url, file_path, field_name="media"):
-        if Path(file_path).read_bytes() == b"second":
-            return {"url": CDN}
-        raise OSError("timed out")
-
-    monkeypatch.setattr(pw, "multipart_upload", only_second_ok)
-    (tmp_path / "a.png").write_bytes(b"local")
-    other = "data:image/jpeg;base64," + base64.b64encode(b"second").decode()
-    cache = {"images": {}}
-    with pytest.raises(SystemExit) as e:
-        process(f'<img src="{DATA}"><img src="{other}"><img src="a.png"><img src="none.png">', tmp_path, cache)
-    assert e.value.code == 1
-    err = capsys.readouterr().err
-    assert "3 张正文图片" in err
-    assert "第 1 张内嵌图" in err and "a.png" in err and "none.png" in err
-    assert "第 2 张内嵌图" not in err
-    assert [v["url"] for v in cache["images"].values()][:1] == [CDN]  # 传成的已进缓存，重跑不重传
-
-
-@pytest.mark.parametrize("html", [
-    '<img src="data:image/svg+xml;utf8,x">',   # 微信不收、传不上去的格式
-    f'<p>x</p><img src="{DATA}',                # src 引号没闭合
-    '<img src="none.png">',
-    '<img src="none.png" data-src="https://x.test/a.png">',
-])
-def test_image_that_cannot_be_uploaded_stops(capsys, tmp_path, uploads, html):
-    with pytest.raises(SystemExit) as e:
-        process(html, tmp_path)
-    assert e.value.code == 1
-    assert uploads == []
-    assert "1 张正文图片" in capsys.readouterr().err
-
-
 @pytest.mark.parametrize("html", [
     '<img src="https://x.test/a.png">',
     '<img src="//x.test/a.png">',
+    '<img src="HTTPS://x.test/a.png">',
     '<img src="https://x.test/a.png" data-src="none.png">',
     "<p>没有图</p>",
 ])
-def test_remote_images_untouched(tmp_path, uploads, html):
+def test_remote_images_untouched(capsys, tmp_path, uploads, html):
     assert process(html, tmp_path) == html
+    assert capsys.readouterr().err == ""
     assert uploads == []
 
 
@@ -171,19 +128,31 @@ def api(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("src", [DATA, "a.png", "none.png"])
-@pytest.mark.parametrize("extra", [["--title", "t"], ["--title", "t", "--update", "OLD"],
-                                   ["--title", "t", "--publish"], ["--mode", "multi"]])
+@pytest.mark.parametrize("extra", [[], ["--update", "OLD"], ["--publish"], ["--mode", "multi"]])
 def test_main_makes_no_draft_when_image_fails(monkeypatch, capsys, tmp_path, api, broken_upload, src, extra):
     (tmp_path / "a.png").write_bytes(b"local")
-    (tmp_path / "post.html").write_text(f'<h1>t</h1><img src="{src}">', encoding="utf-8")
-    monkeypatch.setattr(sys, "argv", ["publish_wechat.py", str(tmp_path / "post.html"), "--token", "fake", *extra])
-    code = 0
-    try:
-        pw.main()
-    except SystemExit as e:
-        code = e.code
-    assert (code, api) == (1, [])  # draft/add、draft/update、freepublish 都没有请求
-    assert "没有新建或更新微信草稿" in capsys.readouterr().err
+    assert (run_main(monkeypatch, tmp_path, f'<h1>t</h1><img src="{src}">', *extra), api) == (1, [])
+    reason, final = capsys.readouterr().err.split("❌")
+    label = pw.src_label(src)
+    assert label in reason and ("No such file" if src == "none.png" else broken_upload) in reason
+    assert f"第 1 个 <img>：src 是 {label}" in final and "没有新建或更新微信草稿" in final
+
+
+def test_every_bad_image_is_listed_and_the_rest_cached(monkeypatch, capsys, tmp_path, api):
+    def only_second_ok(url, file_path, field_name="media"):
+        if Path(file_path).read_bytes() == b"second":
+            return {"url": CDN}
+        raise OSError("timed out")
+
+    monkeypatch.setattr(pw, "multipart_upload", only_second_ok)
+    big, other = ("data:image/jpeg;base64," + base64.b64encode(b).decode() for b in (b"x" * 999, b"second"))
+    html = f'<img src="{big}"><img src="{other}"><img src="none.png">'
+    assert (run_main(monkeypatch, tmp_path, html), api) == (1, [])
+    reason, final = capsys.readouterr().err.split("❌")
+    assert "2 个 <img>" in final and "第 1 个" in final and "第 3 个" in final and "第 2 个" not in final
+    assert pw.src_label(big) in reason and pw.src_label(big) in final and len(pw.src_label(big)) < 80
+    images = json.loads((tmp_path / ".wechat_cache.json").read_text(encoding="utf-8"))["images"]
+    assert {v["url"] for v in images.values()} == {CDN}  # 传成的已进缓存，重跑不重传
 
 
 def test_main_still_creates_draft_when_images_upload(monkeypatch, tmp_path, api, uploads):
@@ -223,6 +192,14 @@ NEW_OR_UPDATE = pytest.mark.parametrize("extra,endpoint", [([], "draft/add"), ([
     '<img data-src="https://x.test/a.png">',
     '<img src="//x.test/a.png">',
     '<img src="https://">',
+    '<img src="https://?v=1">',
+    '<img src="https://#broken">',
+    '<img src="http://[broken">',
+    '<img src="data:image/svg+xml;utf8,x">',
+    '<img src="none.png">',
+    '<img src="none.png" data-src="https://x.test/a.png">',
+    f'<img src="{DATA}',                          # 引号没闭合，解析器不会报这个标签
+    '<img src = "none.png><p>后文</p>',
     '<img src="" src="https://x.test/a.png">',   # 重复属性以第一个为准
 ])
 def test_final_check_stops_bad_src(monkeypatch, capsys, tmp_path, api, uploads, img, extra, endpoint):
@@ -231,14 +208,14 @@ def test_final_check_stops_bad_src(monkeypatch, capsys, tmp_path, api, uploads, 
     assert (run_main(monkeypatch, tmp_path, html, *extra), api) == (1, [])
     err = capsys.readouterr().err
     assert "1 个 <img>" in err and "第 2 个" in err and "没有新建或更新微信草稿" in err
-    assert len(err) < 500  # 不把整段 base64 打出来
+    assert len(err) < 700  # 不把整段 base64 打出来
 
 
 @NEW_OR_UPDATE
 def test_final_check_passes_good_src(monkeypatch, tmp_path, api, uploads, extra, endpoint):
     (tmp_path / "a.png").write_bytes(b"local")
     html = (f'<IMG SRC="{DATA}"><img src="a.png"><img src = "https://x.test/a.png"/>'
-            '<!-- <img src=""> --><code>&lt;img src=""&gt;</code><p title=\'<img src="">\'>x</p>')
+            '<!-- <img src="old.jpg"><img src=""> --><code>&lt;img src=""&gt;</code><p title=\'<img src="">\'>x</p>')
     assert (run_main(monkeypatch, tmp_path, html, *extra), api) == (0, [endpoint])
 
 
@@ -248,7 +225,7 @@ def test_final_check_runs_when_cache_file_is_empty(monkeypatch, tmp_path, api, u
 
 
 @NEW_OR_UPDATE
-@pytest.mark.parametrize("url", ["", None, 1, "ftp://x.test/a", "https://"])
+@pytest.mark.parametrize("url", ["", None, 1, "ftp://x.test/a", "https://", "https://#broken", "http://[broken"])
 @pytest.mark.parametrize("src", [DATA, "a.png"])
 def test_bad_upload_url_stops_and_is_not_cached(monkeypatch, tmp_path, api, src, url, extra, endpoint):
     monkeypatch.setattr(pw, "multipart_upload", lambda *a, **k: {"url": url})
@@ -258,7 +235,7 @@ def test_bad_upload_url_stops_and_is_not_cached(monkeypatch, tmp_path, api, src,
 
 
 @NEW_OR_UPDATE
-@pytest.mark.parametrize("url", ["", None, "ftp://x.test/a"])
+@pytest.mark.parametrize("url", ["", None, "ftp://x.test/a", "https://?v=1"])
 @pytest.mark.parametrize("src", [DATA, "a.png"])
 def test_bad_cached_url_is_uploaded_again(monkeypatch, tmp_path, api, uploads, src, url, extra, endpoint):
     (tmp_path / "a.png").write_bytes(b"local")
@@ -314,7 +291,7 @@ def test_publish_blog_all_reports_ghost_pushed_then_wechat_stopped(monkeypatch, 
     assert order == ["ghost_auto_publish.py", "publish_wechat.py"]
     assert api == []
     out = capsys.readouterr().out
-    assert out.index("✅ Ghost 完成 → 预览: https://ghost.test/p/1") < out.index("第 1 张内嵌图")
+    assert out.index("✅ Ghost 完成 → 预览: https://ghost.test/p/1") < out.index("timed out") < out.index("第 1 个 <img>")
     assert "没有新建或更新微信草稿" in out
 
 
