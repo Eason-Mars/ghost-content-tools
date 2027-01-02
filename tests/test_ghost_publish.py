@@ -158,10 +158,11 @@ class TestExtractContentMalformed:
         assert isinstance(result, dict)
         assert "title" in result
 
-    def test_file_not_found_raises(self):
-        """FileNotFoundError should be raised for non-existent paths."""
-        with pytest.raises(FileNotFoundError):
+    def test_file_not_found_exits_nonzero(self):
+        """Non-existent paths exit with code 1 (same as the live version)."""
+        with pytest.raises(SystemExit) as e:
             extract_content("/nonexistent/path/file.html")
+        assert e.value.code == 1
 
     def test_script_tags_in_body(self, tmp_path):
         html = """<!DOCTYPE html>

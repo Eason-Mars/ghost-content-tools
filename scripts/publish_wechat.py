@@ -32,6 +32,7 @@ import uuid
 import html as html_module
 import hashlib
 from datetime import datetime
+from html.parser import HTMLParser
 
 # ── Config ───────────────────────────────────────────────��──────────────
 # ENV_FILE resolution order:
@@ -223,14 +224,29 @@ def upload_thumb(token, image_path, cache, article_dir):
     return resp["media_id"]
 
 
+def is_http_url(value):
+    """有主机名的 http(s) 地址"""
+    try:
+        parts = urllib.parse.urlsplit(value)
+        return parts.scheme in ("http", "https") and bool(parts.hostname)
+    except (ValueError, TypeError, AttributeError):  # 解析不了，或不是字符串
+        return False
+
+
+def src_label(src):
+    """报错时显示的图片地址；base64 太长，截短并带指纹，同一张图在各条提示里对得上"""
+    return src if len(src) <= 80 else f"{src[:30]}…（指纹 {hashlib.md5(src.encode()).hexdigest()[:8]}）"
+
+
 def upload_content_image(token, image_path, cache, article_dir):
     """Upload inline image for article content → url（带缓存）"""
     file_hash = get_file_hash(image_path)
     cache_key = str(Path(image_path).name)
     
     # 检查缓存
-    if cache.get("images", {}).get(cache_key, {}).get("hash") == file_hash:
-        cached_url = cache["images"][cache_key]["url"]
+    cached = cache.get("images", {}).get(cache_key, {})
+    if cached.get("hash") == file_hash and is_http_url(cached.get("url")):
+        cached_url = cached["url"]
         print(f"✅ Image cached: {cached_url[:60]}...")
         return cached_url
     
@@ -239,9 +255,8 @@ def upload_content_image(token, image_path, cache, article_dir):
         f"access_token={token}"
     )
     resp = multipart_upload(url, image_path)
-    if "url" not in resp:
-        print(f"❌ Image upload error: {resp}", file=sys.stderr)
-        return None
+    if not is_http_url(resp.get("url")):
+        raise RuntimeError(f"微信没有返回可用的图片地址 {resp}")
     
     # 更新缓存
     if "images" not in cache:
@@ -258,6 +273,7 @@ def process_content_images(token, content, article_dir, cache):
 
     使用字符串扫描代替 re.sub，避免 Python 正则在超长 base64 属性上的灾难性回溯。
     只处理真实标签里的独立 src 属性；data-src 和转义的代码示例（&lt;img ...&gt;）原样不动。
+    传不上去的只打印原因、保留原 src；停不停由 require_uploaded_images 决定。
     """
     import base64 as b64mod
     import tempfile
@@ -292,7 +308,7 @@ def process_content_images(token, content, article_dir, cache):
 
         m = re.match(r'data:image/(\w+);base64,(.+)', src, re.DOTALL)
         if not m:
-            print(f"⚠️ Unsupported data URI format, skipping")
+            print(f"⚠️ 图片没传上 {src_label(src)}：不支持的格式", file=sys.stderr)
             result.append(full_attr)
             i = end + 1
             continue
@@ -302,8 +318,9 @@ def process_content_images(token, content, article_dir, cache):
         content_hash = hashlib.md5(b64data.encode()).hexdigest()[:16]
         cache_key = f"b64_{content_hash}.{ext}"
 
-        if cache.get("images", {}).get(cache_key, {}).get("hash") == content_hash:
-            cached_url = cache["images"][cache_key]["url"]
+        cached = cache.get("images", {}).get(cache_key, {})
+        if cached.get("hash") == content_hash and is_http_url(cached.get("url")):
+            cached_url = cached["url"]
             print(f"✅ Base64 image cached: {cached_url[:60]}...")
             result.append(f'{content[pos:src_start]}{cached_url.replace("http://", "https://")}{quote}')
             i = end + 1
@@ -313,16 +330,11 @@ def process_content_images(token, content, article_dir, cache):
         try:
             tmp_path.write_bytes(b64mod.b64decode(b64data))
             new_url = upload_content_image(token, tmp_path, cache, article_dir)
-            if new_url:
-                if "images" not in cache:
-                    cache["images"] = {}
-                cache["images"][cache_key] = {"hash": content_hash, "url": new_url}
-                save_cache(article_dir, cache)
-                result.append(f'{content[pos:src_start]}{new_url.replace("http://", "https://")}{quote}')
-            else:
-                result.append(full_attr)
+            cache["images"][cache_key] = {"hash": content_hash, "url": new_url}
+            save_cache(article_dir, cache)
+            result.append(f'{content[pos:src_start]}{new_url.replace("http://", "https://")}{quote}')
         except Exception as e:
-            print(f"⚠️ Image upload error: {e}")
+            print(f"⚠️ 图片没传上 {src_label(src)}：{e}", file=sys.stderr)
             result.append(full_attr)
         finally:
             tmp_path.unlink(missing_ok=True)
@@ -335,17 +347,48 @@ def process_content_images(token, content, article_dir, cache):
     def replace_local_image(match):
         full_match = match.group(0)
         src_val = match.group(1)
-        if src_val.startswith(('http://', 'https://', 'data:')):
+        if src_val.lower().startswith(('http://', 'https://', '//', 'data:')):
             return full_match
         img_path = Path(src_val) if src_val.startswith('/') else Path(article_dir) / src_val
-        if not img_path.exists():
-            print(f"⚠️ Image not found: {img_path}")
+        try:
+            new_url = upload_content_image(token, img_path, cache, article_dir)
+        except Exception as e:
+            print(f"⚠️ 图片没传上 {src_label(src_val)}：{e}", file=sys.stderr)
             return full_match
-        new_url = upload_content_image(token, img_path, cache, article_dir)
-        return full_match.replace(src_val, new_url) if new_url else full_match
+        return full_match.replace(src_val, new_url)
 
-    local_pattern = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
+    local_pattern = re.compile(r'<img[^>]*\ssrc=["\']([^"\']+)["\']', re.IGNORECASE)
     return local_pattern.sub(replace_local_image, processed)
+
+
+class ImgSrcCheck(HTMLParser):
+    """记下 src 不是 http(s) 地址的 <img>"""
+
+    def __init__(self):
+        super().__init__()
+        self.count = 0
+        self.bad = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "img":
+            return
+        self.count += 1
+        src = next((value for name, value in attrs if name == "src"), None)  # 属性重复时以第一个为准
+        if not is_http_url(src):
+            self.bad.append(f"第 {self.count} 个 <img>：" + (f"src 是 {src_label(src)}" if src else "src 缺失或为空"))
+
+
+def require_uploaded_images(content):
+    """最终检查：正文里有 <img> 的 src 不是 http(s) 地址就列出并退出（码 1）。停不停只由这里决定，必须在新建、更新草稿之前调用"""
+    checker = ImgSrcCheck()
+    checker.feed(content)
+    if "<img" in checker.rawdata.lower():  # 读到结尾还没闭合的标签，解析器不会报出来
+        checker.bad.append(f"第 {checker.count + 1} 个 <img>：标签没写完整（引号或尖括号没闭合）")
+    if checker.bad:
+        print(f"❌ {len(checker.bad)} 个 <img> 的图片地址不能用，没有新建或更新微信草稿（没传上的原因见上面的 ⚠️）：", file=sys.stderr)
+        for item in checker.bad:
+            print(f"   - {item}", file=sys.stderr)
+        sys.exit(1)
 
 
 # ── Content Processing ──────────────────────────────────────────────────
@@ -368,6 +411,7 @@ def read_content(file_path, token=None, article_dir=None, cache=None):
     # 处理内容中的本地图片
     if token and article_dir and cache:
         content = process_content_images(token, content, article_dir, cache)
+    require_uploaded_images(content)
 
     return content
 

@@ -11,10 +11,10 @@ uses **launchd** rather than a GitHub Actions workflow.
 
 ## Why launchd, not GitHub Actions
 
-`ghost_auto_publish.py` and `ghost_backfill_posts.py` both connect to the Ghost
+`ghost_backfill_posts.py` connects to the Ghost
 Admin session by attaching to a **locally running Chrome via CDP**
 (`http://127.0.0.1:18800`). This dependency is intentional — it lets the
-scripts reuse Eason's authenticated browser session without storing the Admin
+script reuse Eason's authenticated browser session without storing the Admin
 API key anywhere.
 
 GitHub Actions runners have no such browser, and no way to reach

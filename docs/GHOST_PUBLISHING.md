@@ -65,9 +65,8 @@ python3 scripts/publish_blog.py <source.html> --slug <slug> \
 | Ghost Admin | `https://eason.ghost.io/ghost/` |
 | 站点 URL | `https://www.easonzhang.ai/` |
 | Ghost 主题 | source v1.5.0 |
-| 认证方式 | 浏览器 session（无 Admin API Key），通过 CDP WebSocket 注入 |
-| CDP 地址 | `ws://127.0.0.1:18800/devtools/page/{targetId}` |
-| 传输方式 | Python websockets → CDP（绕过 browser evaluate 大小限制） |
+| 认证方式 | `ghost_auto_publish.py` 用账号会话登录（无 Admin API Key，不需要浏览器），凭证在 `.env.ghost` |
+| 传输方式 | Ghost Admin REST API |
 | Code Injection CSS | `.gh-article-header { display: none !important; }` — 隐藏主题默认文章头 |
 
 ---

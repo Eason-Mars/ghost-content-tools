@@ -106,7 +106,7 @@
    Image.open('x.webp').convert('RGB').save('x.jpg', 'JPEG', quality=88)
    ```
 
-2. **嵌入方式**：base64 嵌入 HTML（publish_wechat.py 会自动提取上传到微信 CDN）
+2. **嵌入方式**：base64 嵌入 HTML（publish_wechat.py 会自动提取上传到微信 CDN；任何一张正文图片没传上去，就不建也不更新草稿，列出失败的图并以非 0 退出）
    ```html
    <img src="data:image/jpeg;base64,{b64}" style="width:100%;display:block;margin:20px 0 6px;border-radius:4px;">
    ```
