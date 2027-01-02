@@ -17,7 +17,7 @@
 | `publish_wechat.py` | `workspace-ghost/scripts/publish_wechat.py` | 微信公众号草稿推送 |
 | `publish_blog.py` | `workspace-ghost/scripts/publish_blog.py` | 博客发布流程脚本 |
 | `publish_newspic.py` | `workspace-ghost/scripts/publish_newspic.py` | 微信贴图（newspic）草稿推送 |
-| `supabase_writer.py` | `workspace-ghost/scripts/supabase_writer.py` | Supabase 写入工具（2027-01-02 并回线上版，#25；线上多个脚本共用）|
+| `supabase_writer.py` | `workspace-ghost/scripts/supabase_writer.py` | Supabase 写入工具（线上和 workspace-vc 多个脚本共用；同步要和 venture-capital 的 PR 一起）|
 
 ---
 
@@ -27,11 +27,11 @@
 /Users/dljapan/.openclaw/workspace/scripts/ghost_to_wechat_body.py  ← 副本
 /Users/dljapan/.openclaw/workspace/scripts/ghost_auto_publish.py     ← 副本
 /Users/dljapan/.openclaw/workspace/scripts/publish_wechat.py         ← 副本
-/Users/dljapan/.openclaw/workspace/scripts/supabase_writer.py        ← 副本
+/Users/dljapan/.openclaw/workspace/scripts/supabase_writer.py        ← 副本（不能单独覆盖，见下）
 /Users/dljapan/.openclaw/workspace/personal-brand/skills/wechat-article/scripts/publish_newspic.py  ← 副本
 ```
 
-**正确流程**：需要改 → 在本仓库（ghost-content-tools）开 PR → Merge → 同步副本
+**正确流程**：需要改 → 在本仓库（ghost-content-tools）开 PR → Merge → 同步副本（`supabase_writer.py` 例外，见下）
 
 ---
 
@@ -41,8 +41,8 @@
 
 **`ghost_auto_publish.py` 覆盖后，除非显式加 `--publish`，不改文章的发布状态**：新建是草稿，更新保持原状态（#25）。覆盖前先改掉线上文档里靠「不加 `--draft` 就是发布」的命令（清单见 PR #26）。
 
-覆盖前先 `diff "$W/ghost_auto_publish.py" "$G/ghost_auto_publish.py"`，与线上的差异只应是：少一行「只读副本」注释；登录成功日志不写邮箱；命令行帮助改成现在的登录方式；新建默认草稿、更新不改状态、新增 `--publish`、参数不认缩写；Ghost 没返回文章 ID 就报错；接口报错只报状态码和错误类型；两步验证提示给出重跑命令；多打一行 `GHOST_POST_ID=`，标题和标签压成一行打印。有别的差异就停下比对。
-`supabase_writer.py` 也可以单独覆盖，前提和步骤见下面「同步 supabase_writer.py 到线上」。
+覆盖前先 `diff "$W/ghost_auto_publish.py" "$G/ghost_auto_publish.py"`，与线上（#25 版）的差异只应是 #27 的三处：脚本自己的报错改用 `PublishError`；最外层遇到其他异常只打印类型；发布后核对没完成时写明原因。`publish_blog.py` 只多一处：Ghost 子进程成功时也转发 stderr。有别的差异就停下比对。
+`supabase_writer.py` 不在这一组，也不能单独覆盖，见下面「同步 supabase_writer.py 到线上」。
 
 以下各步在同一个终端里依次执行。先更新本仓库：`git -C ~/.openclaw/workspace-ghost pull --ff-only`
 
@@ -90,36 +90,38 @@ shasum -a 256 "$B"/*.py "$W/publish_wechat.py" "$W/publish_blog.py" "$W/ghost_au
 
 ## 同步 supabase_writer.py 到线上
 
-2027-01-02 已把线上版并回（#25）。约定：`write_content_post`、`upsert_content_post_by_slug`、`write_eval_score` 失败抛异常；前两个成功返回 `None`；其余写入函数失败只警告并返回 `False`。
+**不能单独覆盖线上，必须和 venture-capital 的 PR 一起上。** 线上这份每 6 小时由 `sync_shared_tools.sh` 覆盖到 `workspace-vc/scripts/`（受保护仓库）：只改线上，等于绕过 PR 改了 vc；只改 vc，下一轮会被线上旧版盖回去。本仓库的 PR 合并后线上不变，由 Mars 用同一份文件在 venture-capital 另开 PR。
+
+约定：`write_content_post`、`upsert_content_post_by_slug`、`write_eval_score` 失败抛异常，前两个更新 0 行也算失败，成功返回 `None`；其余写入函数失败（含 `update_picks_tracking` 更新 0 行）只警告并返回 `False`。这份文件不能依赖 `_logger.py` 等 vc 没有的模块，Python 3.9 和 3.13 都要能导入。
 
 **覆盖前提**（有一条不满足就停下，不要覆盖）
 
-- 与线上只差两处：读 vault、读 `.env` 失败时，线上是静默跳过，本仓库多打一行只写错误类型的警告。有别的差异说明线上又改过，先并回再说。
-- `upsert_content_post_by_slug` 必须在：workspace-mars-station 的 `sync_ghost_to_supabase.py`、`record_ghost_publish.py` 直接用它，缺了会导入失败。
-- 线上这份会由 `sync_shared_tools.sh` 同步到 `workspace-vc/scripts/`，覆盖线上等于同时改了 vc 那份。
+- venture-capital 的 PR 已合并：`scripts/supabase_writer.py` 与本仓库逐字节相同，并已用 `python3.13 tests/p3_ratchet.py --tighten` 收紧静默捕获基线（该文件 2 处变 0 处，不收紧那边测试会红）。
+- workspace-mars-station 的 `tests/test_ghost_dual_track_e2e.py` 已改：假库的 `update` 要返回改到的行，现在固定返回空，会被当成 0 行失败。脚本本身不用改。
+- 与线上旧版的差异只有：读 vault、`.env` 失败多一行警告；URL 和 Key 整组取自同一来源；报错只写错误类型；更新 0 行算失败。有别的差异说明线上又改过，先并回再说。
 
-**1. 检查**：`diff` 只出现上面两处；`grep` 打印出函数定义那一行
+**1. 检查**：先按 venture-capital 的流程更新 `workspace-vc`，随后马上做完第 1、2 步，中间不要隔着一轮同步。`cmp` 没有输出；`diff` 只出现上面几处；`grep` 打印出函数定义那一行
 
 ```bash
 G=~/.openclaw/workspace-ghost/scripts
 W=~/.openclaw/workspace/scripts
+V=~/.openclaw/workspace-vc/scripts
 git -C ~/.openclaw/workspace-ghost pull --ff-only
+cmp "$G/supabase_writer.py" "$V/supabase_writer.py"
 diff "$W/supabase_writer.py" "$G/supabase_writer.py"
 grep -n "^def upsert_content_post_by_slug" "$G/supabase_writer.py"
 ```
 
-**2. 备份、覆盖、核对**：最后两行 sha 一致，`import ok` 出现（只导入，不连库）
+**2. 备份、覆盖、核对**：最后三行 sha 一致，`import ok` 出现（只导入，不连库）
 
 ```bash
 B=~/.openclaw/backups/supabase-writer-$(date +%Y%m%d-%H%M%S)
 mkdir -p ~/.openclaw/backups && mkdir "$B" && cp -p "$W/supabase_writer.py" "$B/" && echo "$B" && cp "$G/supabase_writer.py" "$W/"
-shasum -a 256 "$G/supabase_writer.py" "$W/supabase_writer.py"
+shasum -a 256 "$G/supabase_writer.py" "$W/supabase_writer.py" "$V/supabase_writer.py"
 (cd "$W" && python3 -c "from supabase_writer import upsert_content_post_by_slug, write_content_post; print('import ok')")
 ```
 
-**3. 恢复**（`B` 设成第 2 步打印的路径）：`cp -p "$B/supabase_writer.py" "$W/"`
-
-线上的 `ghost_backfill_posts.py` 仍按旧约定计数（成功会被数成失败，单篇失败会中断）；本仓库版已改好，要用先单独同步它，做法同上。
+**3. 恢复**（`B` 设成第 2 步打印的路径）：`cp -p "$B/supabase_writer.py" "$W/"`，同时在 venture-capital 回退那个 PR；只恢复线上的话，下一轮同步会把旧版直接盖进 vc。
 
 ---
 

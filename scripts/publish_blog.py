@@ -324,7 +324,7 @@ def publish_ghost(ghost_html_path: Path, slug: str, post_id: str = None) -> dict
         return {}
     print(result.stdout)
     id_m  = re.search(r'^GHOST_POST_ID=(\S+)$', result.stdout, re.M)
-    if result.returncode != 0:
+    if result.stderr:  # 成功时也可能有警告
         print(result.stderr)
     if not id_m:
         return {}

@@ -62,6 +62,14 @@ HTTP_TIMEOUT = 60
 HTTP_TIMEOUT_UPLOAD = 120
 
 
+class PublishError(RuntimeError):
+    """本脚本自己写的报错，文字可以照常打印；其余异常只打印类型。"""
+
+
+def _reason(e: Exception) -> str:
+    return str(e) if isinstance(e, PublishError) else type(e).__name__
+
+
 def extract_content(html_path: str) -> dict:
     """从博文 HTML 提取标题、样式+正文、标签、图片
 
@@ -171,7 +179,7 @@ def _ghost_login(base_url: str, otp: str = "", otp_hint: str = "") -> requests.S
     email = os.environ.get("GHOST_EMAIL", "").strip()
     password = os.environ.get("GHOST_PASSWORD", "").strip()
     if not email or not password:
-        raise RuntimeError(
+        raise PublishError(
             "GHOST_EMAIL 或 GHOST_PASSWORD 未配置。"
             "请在 .env.ghost 中设置（无需 Admin API Key）。"
         )
@@ -192,7 +200,7 @@ def _ghost_login(base_url: str, otp: str = "", otp_hint: str = "") -> requests.S
         body_text = resp.text or ""
         if "2FA" in body_text or "verify" in body_text.lower():
             if not otp:
-                raise RuntimeError(
+                raise PublishError(
                     f"Ghost 登录需要两步验证（{_status(resp)}）。取得验证码后，替换下面命令末尾再运行：\n{otp_hint}"
                 )
             # 提交 OTP：PUT /ghost/api/admin/session/verify/
@@ -204,16 +212,16 @@ def _ghost_login(base_url: str, otp: str = "", otp_hint: str = "") -> requests.S
                 timeout=HTTP_TIMEOUT,
             )
             if not v_resp.ok:
-                raise RuntimeError(f"Ghost 两步验证失败（{_status(v_resp)}）。请用最新的验证码，替换下面命令末尾再运行：\n{otp_hint}")
+                raise PublishError(f"Ghost 两步验证失败（{_status(v_resp)}）。请用最新的验证码，替换下面命令末尾再运行：\n{otp_hint}")
             log.info("Ghost 2FA 验证成功")
         else:
-            raise RuntimeError(f"Ghost login failed ({_status(resp)})")
+            raise PublishError(f"Ghost login failed ({_status(resp)})")
     elif not resp.ok:
-        raise RuntimeError(f"Ghost login failed ({_status(resp)})")
+        raise PublishError(f"Ghost login failed ({_status(resp)})")
 
     # 验证 cookie 是否存在
     if not session.cookies.get("ghost-admin-api-session"):
-        raise RuntimeError("Ghost login OK but no session cookie returned — check credentials")
+        raise PublishError("Ghost login OK but no session cookie returned — check credentials")
 
     log.info("Ghost session auth OK")
     return session
@@ -222,13 +230,13 @@ def _ghost_login(base_url: str, otp: str = "", otp_hint: str = "") -> requests.S
 def _api_call(method: str, url: str, session: requests.Session, *, expect_json: bool = True, timeout: int = HTTP_TIMEOUT, **kwargs) -> dict:
     resp = session.request(method, url, timeout=timeout, **kwargs)
     if not resp.ok:
-        raise RuntimeError(f"Ghost API {method} {url} → {_status(resp)}")
+        raise PublishError(f"Ghost API {method} {url} → {_status(resp)}")
     if not expect_json:
         return {}
     try:
         return resp.json()
     except ValueError as e:
-        raise RuntimeError(f"Ghost API {method} {url} returned non-JSON ({_status(resp)})") from e
+        raise PublishError(f"Ghost API {method} {url} returned non-JSON ({_status(resp)})") from e
 
 
 def upload_image_bytes(base_url: str, session: requests.Session, data: bytes, filename: str, mime: str) -> str:
@@ -237,16 +245,16 @@ def upload_image_bytes(base_url: str, session: requests.Session, data: bytes, fi
     fields = {"ref": filename}
     resp = session.post(url, files=files, data=fields, timeout=HTTP_TIMEOUT_UPLOAD)
     if not resp.ok:
-        raise RuntimeError(f"Ghost image upload {filename} → {_status(resp)}")
+        raise PublishError(f"Ghost image upload {filename} → {_status(resp)}")
     payload = resp.json()
     if not payload.get("images") or not payload["images"][0].get("url"):
-        raise RuntimeError(f"Ghost image upload {filename} returned no URL ({_status(resp)})")
+        raise PublishError(f"Ghost image upload {filename} returned no URL ({_status(resp)})")
     return payload["images"][0]["url"]
 
 
 def upload_image_b64(base_url: str, session: requests.Session, data_uri: str, index: int) -> str:
     if "," not in data_uri:
-        raise RuntimeError(f"Image #{index}: data URI missing comma separator")
+        raise PublishError(f"Image #{index}: data URI missing comma separator")
     mime = "image/jpeg" if "image/jpeg" in data_uri else "image/png"
     ext = "jpg" if mime == "image/jpeg" else "png"
     img_bytes = base64.b64decode(data_uri.split(",", 1)[1])
@@ -264,7 +272,7 @@ def get_post(base_url: str, session: requests.Session, post_id: str, *, formats:
     url = _api_url(base_url, f"posts/{post_id}/?formats={formats}")
     payload = _api_call("GET", url, session)
     if not payload.get("posts"):
-        raise RuntimeError(f"Post {post_id} not found")
+        raise PublishError(f"Post {post_id} not found")
     return payload["posts"][0]
 
 
@@ -331,7 +339,7 @@ def publish(html_path: str, slug: str = None, do_publish: bool = False, update_i
     if update_id:
         existing = get_post(base_url, session, update_id)
         if not existing.get("status"):
-            raise RuntimeError(f"读不到文章 {update_id} 的原状态，没有更新")
+            raise PublishError(f"读不到文章 {update_id} 的原状态，没有更新")
         post_format = "lexical" if existing.get("lexical") else "mobiledoc"
         print(f"📦 Post format: {post_format}")
         payload = {
@@ -371,7 +379,7 @@ def publish(html_path: str, slug: str = None, do_publish: bool = False, update_i
         result = create_post(base_url, session, payload)
 
     if not result.get("id"):
-        raise RuntimeError("Ghost 没有返回文章 ID，请到 Ghost 后台确认")
+        raise PublishError("Ghost 没有返回文章 ID，请到 Ghost 后台确认")
 
     out = {
         "ok": True,
@@ -420,7 +428,7 @@ def publish(html_path: str, slug: str = None, do_publish: bool = False, update_i
             if verify["htmlLength"] < 100:
                 print("   ⚠️ WARNING: Content appears empty! Check post format (mobiledoc vs lexical).")
         except Exception as e:
-            log.warning("Post-publish verification skipped: %s", e)
+            log.warning("文章已发布，但发布后核对没有完成（%s），请到 Ghost 后台确认正文", _reason(e))
 
     return out
 
@@ -444,6 +452,6 @@ if __name__ == "__main__":
     try:
         publish(args.html_file, slug=args.slug, do_publish=args.publish, update_id=args.update, otp=args.otp)
     except Exception as e:
-        print(f"\n❌ {e}")
-        log.error("publish failed: %s", e, exc_info=True)
+        print(f"\n❌ {_reason(e)}")
+        log.error("publish failed: %s", _reason(e))
         sys.exit(1)
