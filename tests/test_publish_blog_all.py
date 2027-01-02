@@ -116,7 +116,7 @@ def test_wechat_only_failure_has_no_ghost_hint(blog):
 @pytest.mark.parametrize("code", [0, 1])
 def test_ghost_stderr_is_forwarded(blog, capsys, code):
     try:
-        blog("--ghost", ghost=(code, GHOST_OUT, "[WARN] vault 读取凭证失败：LookupError\n"))
+        blog("--ghost", ghost=(code, GHOST_OUT, "[WARN] .env 读取凭证失败：PermissionError\n"))
     except SystemExit:
         assert code == 1
-    assert capsys.readouterr().out.count("[WARN] vault 读取凭证失败：LookupError") == 1
+    assert capsys.readouterr().out.count("[WARN] .env 读取凭证失败：PermissionError") == 1

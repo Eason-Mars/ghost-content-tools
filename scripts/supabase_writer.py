@@ -19,10 +19,9 @@ from pathlib import Path
 def _get_client():
     """获取 Supabase client，失败返回 None。
 
-    凭证加载三级 fallback；URL 和 Key 必须来自同一来源，缺一个就整组换下一个：
-      1. VaultClient（优先；注意它读的就是 os.environ）
-      2. 直接读 /Users/dljapan/.openclaw/workspace/.env
-      3. os.getenv（环境变量）
+    URL 和 Key 必须来自同一来源，按顺序取第一个成对的：
+      1. 直接读 /Users/dljapan/.openclaw/workspace/.env
+      2. os.getenv（环境变量；没有 .env 文件时用，如 CI）
     """
     try:
         from supabase import create_client
@@ -30,43 +29,30 @@ def _get_client():
         url = None
         key = None
 
-        # 1) VaultClient
+        # 1) 直接读 .env 文件
         try:
-            _workspace = '/Users/dljapan/.openclaw/workspace'
-            if _workspace not in sys.path:
-                sys.path.insert(0, _workspace)
-            from scripts.vault_api import vault as _vault
-            url = _vault.get('supabase_url')
-            key = _vault.get('supabase_key')
+            with open('/Users/dljapan/.openclaw/workspace/.env', 'r') as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if not line or line.startswith('#') or '=' not in line:
+                        continue
+                    k, _, v = line.partition('=')
+                    k = k.strip()
+                    v = v.strip().strip('"').strip("'")
+                    if k == 'SUPABASE_URL' and not url:
+                        url = v
+                    elif k == 'SUPABASE_KEY' and not key:
+                        key = v
         except Exception as e:
-            print(f"[WARN] vault 读取凭证失败：{type(e).__name__}", file=sys.stderr)
+            print(f"[WARN] .env 读取凭证失败：{type(e).__name__}", file=sys.stderr)
 
-        # 2) 直接读 .env 文件（与 supabase_client.py 同款兜底）
-        if not url or not key:
-            url = key = None
-            try:
-                with open('/Users/dljapan/.openclaw/workspace/.env', 'r') as fh:
-                    for raw in fh:
-                        line = raw.strip()
-                        if not line or line.startswith('#') or '=' not in line:
-                            continue
-                        k, _, v = line.partition('=')
-                        k = k.strip()
-                        v = v.strip().strip('"').strip("'")
-                        if k == 'SUPABASE_URL' and not url:
-                            url = v
-                        elif k == 'SUPABASE_KEY' and not key:
-                            key = v
-            except Exception as e:
-                print(f"[WARN] .env 读取凭证失败：{type(e).__name__}", file=sys.stderr)
-
-        # 3) 环境变量
+        # 2) 环境变量
         if not url or not key:
             url = os.getenv('SUPABASE_URL')
             key = os.getenv('SUPABASE_KEY')
 
         if not url or not key:
-            print("[WARN] Supabase 连接失败：vault、.env、环境变量都没有成对的 SUPABASE_URL 和 SUPABASE_KEY", file=sys.stderr)
+            print("[WARN] Supabase 连接失败：.env 和环境变量都没有成对的 SUPABASE_URL 和 SUPABASE_KEY", file=sys.stderr)
             return None
 
         return create_client(url, key)

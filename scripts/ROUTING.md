@@ -96,9 +96,9 @@ shasum -a 256 "$B"/*.py "$W/publish_wechat.py" "$W/publish_blog.py" "$W/ghost_au
 
 **覆盖前提**（有一条不满足就停下，不要覆盖）
 
-- venture-capital 的 PR 已合并：`scripts/supabase_writer.py` 与本仓库逐字节相同，并已用 `python3.13 tests/p3_ratchet.py --tighten` 收紧静默捕获基线（该文件 2 处变 0 处，不收紧那边测试会红）。
+- venture-capital 的 PR 已合并：`scripts/supabase_writer.py` 与本仓库逐字节相同，并已用 `python3.13 tests/p3_ratchet.py --tighten` 收紧基线（该文件静默捕获 2 处变 0 处、写死路径 3 处变 2 处，不收紧那边测试会红）。
 - workspace-mars-station 的 `tests/test_ghost_dual_track_e2e.py` 已改：第 105–109 行假库 `update` 的 `execute` 要返回改到的行，现在固定返回空，会被当成 0 行失败（改法见 PR #28）。脚本本身不用改。
-- 与线上旧版的差异只有：读 vault、`.env` 失败多一行警告；URL 和 Key 整组取，顺序是 vault → `.env` → 环境变量；报错只写错误类型；更新 0 行算失败。有别的差异说明线上又改过，先并回再说。
+- 与线上旧版的差异只有：不再经过 vault；URL 和 Key 整组取，顺序是 `.env` 文件 → 环境变量；读 `.env` 失败多一行警告；报错只写错误类型；更新 0 行算失败。有别的差异说明线上又改过，先并回再说。
 
 **1. 检查**：先按 venture-capital 的流程更新 `workspace-vc`，随后马上做完第 1、2 步，中间不要隔着一轮同步。`cmp` 没有输出；`diff` 只出现上面几处；`grep` 打印出函数定义那一行
 
