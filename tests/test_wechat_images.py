@@ -1,6 +1,10 @@
 """正文图片上传（#20，从线上版并入）。全程假上传，不联网。"""
 
 import base64
+import contextlib
+import io
+import json
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -9,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
+import publish_blog
 import publish_wechat as pw
 
 B64 = base64.b64encode(b"fake image").decode()
@@ -73,35 +78,153 @@ def test_base64_cached_url_is_https_without_upload(tmp_path, uploads):
     assert uploads == []
 
 
-def test_upload_exception_keeps_image_and_continues(monkeypatch, capsys, tmp_path):
-    def broken_then_ok(url, file_path, field_name="media"):
-        if Path(file_path).read_bytes() == b"fake image":
-            raise OSError("timed out")
-        return {"url": CDN}
+def timeout(*args, **kwargs):
+    raise OSError("timed out")
 
-    monkeypatch.setattr(pw, "multipart_upload", broken_then_ok)
+
+def reject(*args, **kwargs):
+    return {"errcode": 40005, "errmsg": "invalid file type"}
+
+
+@pytest.fixture(params=[timeout, reject])
+def broken_upload(request, monkeypatch):
+    """上传接口坏了：抛异常，或微信返回错误码。"""
+    monkeypatch.setattr(pw, "multipart_upload", request.param)
+    return {timeout: "timed out", reject: "40005"}[request.param]
+
+
+@pytest.mark.parametrize("src,name", [(DATA, "第 1 张内嵌图"), ("a.png", "a.png")])
+def test_any_upload_failure_stops(capsys, tmp_path, broken_upload, src, name):
+    (tmp_path / "a.png").write_bytes(b"local")
+    with pytest.raises(SystemExit) as e:
+        process(f'<img src="{src}">', tmp_path)
+    assert e.value.code == 1
+    err = capsys.readouterr().err
+    assert name in err and broken_upload in err
+    assert "1 张正文图片" in err
+
+
+def test_lists_every_failure_and_still_uploads_the_rest(monkeypatch, capsys, tmp_path):
+    def only_second_ok(url, file_path, field_name="media"):
+        if Path(file_path).read_bytes() == b"second":
+            return {"url": CDN}
+        raise OSError("timed out")
+
+    monkeypatch.setattr(pw, "multipart_upload", only_second_ok)
+    (tmp_path / "a.png").write_bytes(b"local")
     other = "data:image/jpeg;base64," + base64.b64encode(b"second").decode()
-    out = process(f'<img src="{DATA}"><img src="{other}">', tmp_path)
-    assert out == f'<img src="{DATA}"><img src="{HTTPS}">'
-    assert "timed out" in capsys.readouterr().out
+    cache = {"images": {}}
+    with pytest.raises(SystemExit) as e:
+        process(f'<img src="{DATA}"><img src="{other}"><img src="a.png"><img src="none.png">', tmp_path, cache)
+    assert e.value.code == 1
+    err = capsys.readouterr().err
+    assert "3 张正文图片" in err
+    assert "第 1 张内嵌图" in err and "a.png" in err and "none.png" in err
+    assert "第 2 张内嵌图" not in err
+    assert [v["url"] for v in cache["images"].values()][:1] == [CDN]  # 传成的已进缓存，重跑不重传
 
 
-def test_upload_rejected_keeps_image(monkeypatch, tmp_path):
-    monkeypatch.setattr(pw, "multipart_upload", lambda *a, **k: {"errcode": 40005})
-    assert process(f'<img src="{DATA}">', tmp_path) == f'<img src="{DATA}">'
+@pytest.mark.parametrize("html", [
+    '<img src="data:image/svg+xml;utf8,x">',   # 微信不收、传不上去的格式
+    f'<p>x</p><img src="{DATA}',                # src 引号没闭合
+    '<img src="none.png">',
+    '<img src="none.png" data-src="https://x.test/a.png">',
+])
+def test_image_that_cannot_be_uploaded_stops(capsys, tmp_path, uploads, html):
+    with pytest.raises(SystemExit) as e:
+        process(html, tmp_path)
+    assert e.value.code == 1
+    assert uploads == []
+    assert "1 张正文图片" in capsys.readouterr().err
 
 
-def test_unsupported_data_uri_kept_with_warning(capsys, tmp_path, uploads):
-    html = '<img src="data:image/svg+xml;utf8,x">'
+@pytest.mark.parametrize("html", [
+    '<img src="https://x.test/a.png">',
+    '<img src="//x.test/a.png">',
+    '<img src="https://x.test/a.png" data-src="none.png">',
+    "<p>没有图</p>",
+])
+def test_remote_images_untouched(tmp_path, uploads, html):
     assert process(html, tmp_path) == html
     assert uploads == []
-    assert "Unsupported data URI" in capsys.readouterr().out
 
 
-def test_unterminated_src_kept(tmp_path, uploads):
-    html = f'<p>x</p><img src="{DATA}'
-    assert process(html, tmp_path) == html
-    assert uploads == []
+@pytest.fixture
+def api(monkeypatch, tmp_path):
+    """假微信接口（图片上传除外）：记录被请求的路径。"""
+    calls = []
+
+    class Response:
+        def read(self):
+            return json.dumps({"media_id": "FAKE_MEDIA", "errcode": 0}).encode()
+
+    def fake_urlopen(req, timeout=None):
+        calls.append(req.full_url.split("/cgi-bin/")[1].split("?")[0])
+        return Response()
+
+    monkeypatch.setattr(pw.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(pw, "load_env", lambda: ("fake-id", "fake-secret"))
+    monkeypatch.setattr(pw, "require_confirmation", lambda path: None)
+    monkeypatch.setattr(pw, "generate_default_cover", lambda title: tmp_path / "cover.jpg")
+    monkeypatch.setattr(pw, "upload_thumb", lambda *a: "THUMB")  # 封面照常成功，只看正文图片
+    return calls
+
+
+@pytest.mark.parametrize("src", [DATA, "a.png", "none.png"])
+@pytest.mark.parametrize("extra", [["--title", "t"], ["--title", "t", "--update", "OLD"],
+                                   ["--title", "t", "--publish"], ["--mode", "multi"]])
+def test_main_makes_no_draft_when_image_fails(monkeypatch, capsys, tmp_path, api, broken_upload, src, extra):
+    (tmp_path / "a.png").write_bytes(b"local")
+    (tmp_path / "post.html").write_text(f'<h1>t</h1><img src="{src}">', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["publish_wechat.py", str(tmp_path / "post.html"), "--token", "fake", *extra])
+    code = 0
+    try:
+        pw.main()
+    except SystemExit as e:
+        code = e.code
+    assert (code, api) == (1, [])  # draft/add、draft/update、freepublish 都没有请求
+    assert "没有新建或更新微信草稿" in capsys.readouterr().err
+
+
+def test_main_still_creates_draft_when_images_upload(monkeypatch, tmp_path, api, uploads):
+    (tmp_path / "a.png").write_bytes(b"local")
+    (tmp_path / "post.html").write_text(f'<img src="{DATA}"><img src="a.png">', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["publish_wechat.py", str(tmp_path / "post.html"), "--token", "fake", "--title", "t"])
+    pw.main()
+    assert api == ["draft/add"]
+
+
+def test_publish_blog_all_reports_ghost_pushed_then_wechat_stopped(monkeypatch, capsys, tmp_path, api):
+    """--all：Ghost 先推成功，微信因图片失败停下；输出要能看出两边各到哪一步。"""
+    monkeypatch.setattr(pw, "multipart_upload", timeout)
+    monkeypatch.setattr(publish_blog, "require_confirmation", lambda path: None)
+    monkeypatch.setattr(publish_blog, "ensure_ghost_browser", lambda: None)
+    order = []
+
+    def fake_run(cmd, **kwargs):
+        order.append(Path(cmd[1]).name)
+        if order[-1] == "ghost_auto_publish.py":
+            return subprocess.CompletedProcess(cmd, 0, stdout="   ID:     G1\n   URL:    https://ghost.test/p/1\n", stderr="")
+        out, err = io.StringIO(), io.StringIO()
+        with monkeypatch.context() as m, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            m.setattr(sys, "argv", [*cmd[1:], "--token", "fake"])
+            with pytest.raises(SystemExit) as e:
+                pw.main()
+        return subprocess.CompletedProcess(cmd, e.value.code, stdout=out.getvalue(), stderr=err.getvalue())
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    (tmp_path / "post.html").write_text(
+        f'<div class="hero"><h1>t</h1></div><div class="page"><p>我叫 Eason</p><p><img src="{DATA}"></p></div>',
+        encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["publish_blog.py", str(tmp_path / "post.html"), "--slug", "post", "--all"])
+    with pytest.raises(SystemExit) as e:
+        publish_blog.main()
+    assert e.value.code == "❌ 微信草稿未推送，中止"  # sys.exit(字符串) → 打到 stderr，退出码 1
+    assert order == ["ghost_auto_publish.py", "publish_wechat.py"]
+    assert api == []
+    out = capsys.readouterr().out
+    assert out.index("✅ Ghost 完成 → 预览: https://ghost.test/p/1") < out.index("第 1 张内嵌图")
+    assert "没有新建或更新微信草稿" in out
 
 
 def test_large_base64_images_and_local_image(tmp_path, uploads):

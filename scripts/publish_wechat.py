@@ -240,8 +240,7 @@ def upload_content_image(token, image_path, cache, article_dir):
     )
     resp = multipart_upload(url, image_path)
     if "url" not in resp:
-        print(f"❌ Image upload error: {resp}", file=sys.stderr)
-        return None
+        raise RuntimeError(f"微信拒收 {resp}")
     
     # 更新缓存
     if "images" not in cache:
@@ -258,11 +257,14 @@ def process_content_images(token, content, article_dir, cache):
 
     使用字符串扫描代替 re.sub，避免 Python 正则在超长 base64 属性上的灾难性回溯。
     只处理真实标签里的独立 src 属性；data-src 和转义的代码示例（&lt;img ...&gt;）原样不动。
+    任何一张传不上去就列出全部失败的图并退出（码 1），必须在新建、更新草稿之前调用。
     """
     import base64 as b64mod
     import tempfile
 
     result = []
+    failures = []
+    inline_count = 0
     i = 0
     data_src = re.compile(r'(?<=\s)src=(["\'])data:image/', re.IGNORECASE)
 
@@ -282,8 +284,11 @@ def process_content_images(token, content, article_dir, cache):
             i = src_start
             continue
 
+        inline_count += 1
+        inline_name = f"第 {inline_count} 张内嵌图"
         end = content.find(quote, src_start)
         if end == -1:
+            failures.append(f"{inline_name}：src 引号没有闭合")
             result.append(content[pos:])
             break
 
@@ -292,7 +297,7 @@ def process_content_images(token, content, article_dir, cache):
 
         m = re.match(r'data:image/(\w+);base64,(.+)', src, re.DOTALL)
         if not m:
-            print(f"⚠️ Unsupported data URI format, skipping")
+            failures.append(f"{inline_name}：不支持的格式 {src[:40]}")
             result.append(full_attr)
             i = end + 1
             continue
@@ -313,16 +318,11 @@ def process_content_images(token, content, article_dir, cache):
         try:
             tmp_path.write_bytes(b64mod.b64decode(b64data))
             new_url = upload_content_image(token, tmp_path, cache, article_dir)
-            if new_url:
-                if "images" not in cache:
-                    cache["images"] = {}
-                cache["images"][cache_key] = {"hash": content_hash, "url": new_url}
-                save_cache(article_dir, cache)
-                result.append(f'{content[pos:src_start]}{new_url.replace("http://", "https://")}{quote}')
-            else:
-                result.append(full_attr)
+            cache["images"][cache_key] = {"hash": content_hash, "url": new_url}
+            save_cache(article_dir, cache)
+            result.append(f'{content[pos:src_start]}{new_url.replace("http://", "https://")}{quote}')
         except Exception as e:
-            print(f"⚠️ Image upload error: {e}")
+            failures.append(f"{inline_name}：{e}")
             result.append(full_attr)
         finally:
             tmp_path.unlink(missing_ok=True)
@@ -335,17 +335,25 @@ def process_content_images(token, content, article_dir, cache):
     def replace_local_image(match):
         full_match = match.group(0)
         src_val = match.group(1)
-        if src_val.startswith(('http://', 'https://', 'data:')):
+        if src_val.startswith(('http://', 'https://', '//', 'data:')):
             return full_match
         img_path = Path(src_val) if src_val.startswith('/') else Path(article_dir) / src_val
-        if not img_path.exists():
-            print(f"⚠️ Image not found: {img_path}")
+        try:
+            new_url = upload_content_image(token, img_path, cache, article_dir)
+        except Exception as e:
+            failures.append(f"{img_path}：{e}")
             return full_match
-        new_url = upload_content_image(token, img_path, cache, article_dir)
-        return full_match.replace(src_val, new_url) if new_url else full_match
+        return full_match.replace(src_val, new_url)
 
-    local_pattern = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
-    return local_pattern.sub(replace_local_image, processed)
+    local_pattern = re.compile(r'<img[^>]*\ssrc=["\']([^"\']+)["\']', re.IGNORECASE)
+    processed = local_pattern.sub(replace_local_image, processed)
+
+    if failures:
+        print(f"❌ {len(failures)} 张正文图片没传上去，没有新建或更新微信草稿：", file=sys.stderr)
+        for failure in failures:
+            print(f"   - {failure}", file=sys.stderr)
+        sys.exit(1)
+    return processed
 
 
 # ── Content Processing ──────────────────────────────────────────────────
