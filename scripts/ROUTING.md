@@ -13,7 +13,7 @@
 | 脚本文件 | 权威路径 | 说明 |
 |---------|---------|------|
 | `ghost_to_wechat_body.py` | `workspace-ghost/scripts/ghost_to_wechat_body.py` | Ghost HTML → 微信正文提取器（premailer inline + 微信兼容性转换）|
-| `ghost_auto_publish.py` | `workspace-ghost/scripts/ghost_auto_publish.py` | Ghost 文章发布（CDP 方式）|
+| `ghost_auto_publish.py` | `workspace-ghost/scripts/ghost_auto_publish.py` | Ghost 文章发布（账号会话登录，凭证在 `.env.ghost`，不进仓库）|
 | `publish_wechat.py` | `workspace-ghost/scripts/publish_wechat.py` | 微信公众号草稿推送 |
 | `publish_blog.py` | `workspace-ghost/scripts/publish_blog.py` | 博客发布流程脚本 |
 | `publish_newspic.py` | `workspace-ghost/scripts/publish_newspic.py` | 微信贴图（newspic）草稿推送 |
@@ -36,7 +36,9 @@
 ## 同步微信发布脚本到线上
 
 三个脚本互相依赖，必须一起覆盖：`publish_wechat.py`、`publish_blog.py`、`publish_newspic.py`。
-**不要顺手覆盖 `ghost_auto_publish.py`**：线上版比本仓库新（2027-01-02 核对）。
+`ghost_auto_publish.py` 不依赖这三个，可以单独覆盖：2027-01-02 已把线上版并回（#23），代码与线上一致，只少一行「只读副本」注释，覆盖后行为不变。
+覆盖前先 `diff "$W/ghost_auto_publish.py" "$G/ghost_auto_publish.py"`，只差那行注释才覆盖；备份、覆盖、核对 sha 的做法同下。
+**不要顺手覆盖 `supabase_writer.py`**：线上版写库失败会报错退出，本仓库版只警告（2027-01-02 核对）。
 
 以下各步在同一个终端里依次执行。先更新本仓库：`git -C ~/.openclaw/workspace-ghost pull --ff-only`
 
