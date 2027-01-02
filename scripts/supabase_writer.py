@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """
 supabase_writer.py — Mars 专属 Supabase 写入工具
-核心原则：写入失败只 warn，不影响主流程
+
+历史设计原则：「写入失败只 warn，不影响主流程」。
+2026-04-20 变更：eval_scores 为此静默失败 10 天（2026-04-10→04-20）无人察觉。
+  → write_eval_score 改为 **失败即 raise**，让 judge 脚本 exit code ≠ 0，
+    CI/cron 能立刻发现。其他写入函数（mistake_log/skill_usage 等）保留
+    原有 warn+return False 行为（它们属于 best-effort 遥测，不影响核心
+    数据链）。
 """
+import os
 import sys
 import json
 from datetime import datetime
@@ -10,24 +17,55 @@ from pathlib import Path
 
 
 def _get_client():
-    """获取 Supabase client，失败返回 None"""
+    """获取 Supabase client，失败返回 None。
+
+    凭证加载三级 fallback（与 supabase_client.py 对齐）：
+      1. VaultClient（优先；vault_api 已在 import 时把 .env 注入 os.environ）
+      2. os.getenv（环境变量）
+      3. 直接读 /Users/dljapan/.openclaw/workspace/.env（防 vault 失效兜底）
+    """
     try:
-        import os
-        import sys as _sys
         from supabase import create_client
 
-        # [vault_migrated 2026-04-13] 优先通过 VaultClient 读取凭证
+        url = None
+        key = None
+
+        # 1) VaultClient
         try:
-            _sys.path.insert(0, '/Users/dljapan/.openclaw/workspace')
+            _workspace = '/Users/dljapan/.openclaw/workspace'
+            if _workspace not in sys.path:
+                sys.path.insert(0, _workspace)
             from scripts.vault_api import vault as _vault
             url = _vault.get('supabase_url')
             key = _vault.get('supabase_key')
-        except ImportError:
-            url = os.getenv('SUPABASE_URL')
-            key = os.getenv('SUPABASE_KEY')
+        except Exception as e:
+            print(f"[WARN] vault 读取凭证失败：{type(e).__name__}", file=sys.stderr)
+
+        # 2) 环境变量
+        if not url or not key:
+            url = url or os.getenv('SUPABASE_URL')
+            key = key or os.getenv('SUPABASE_KEY')
+
+        # 3) 直接读 .env 文件（与 supabase_client.py 同款兜底）
+        if not url or not key:
+            try:
+                with open('/Users/dljapan/.openclaw/workspace/.env', 'r') as fh:
+                    for raw in fh:
+                        line = raw.strip()
+                        if not line or line.startswith('#') or '=' not in line:
+                            continue
+                        k, _, v = line.partition('=')
+                        k = k.strip()
+                        v = v.strip().strip('"').strip("'")
+                        if k == 'SUPABASE_URL' and not url:
+                            url = v
+                        elif k == 'SUPABASE_KEY' and not key:
+                            key = v
+            except Exception as e:
+                print(f"[WARN] .env 读取凭证失败：{type(e).__name__}", file=sys.stderr)
 
         if not url or not key:
-            raise ValueError("SUPABASE_URL or SUPABASE_KEY not set")
+            raise ValueError("SUPABASE_URL or SUPABASE_KEY not set (vault/env/.env all empty)")
 
         return create_client(url, key)
     except Exception as e:
@@ -36,49 +74,47 @@ def _get_client():
 
 
 def write_eval_score(score_json_path: str) -> bool:
+    """将 eval_scores JSON 文件写入数据库。
+
+    失败即 raise（2026-04-20 变更）。调用方不要再包 try/except 吞掉异常：
+    让 judge 脚本 exit code ≠ 0，cron/CI 才能察觉。
     """
-    将 eval_scores JSON 文件写入数据库
-    score_json_path: intel/eval_scores/xxx.json 的路径
-    返回 True=成功，False=失败（不 raise）
-    """
-    try:
-        client = _get_client()
-        if not client:
-            return False
+    client = _get_client()
+    if not client:
+        raise RuntimeError(
+            "Supabase 连接失败，eval_score 写入中断。"
+            "请检查 .env 里 SUPABASE_URL / SUPABASE_KEY。"
+        )
 
-        with open(score_json_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+    with open(score_json_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
 
-        dims = data.get("dimensions", {})
+    dims = data.get("dimensions", {})
 
-        row = {
-            "report_file": data.get("report_file", ""),
-            "report_type": data.get("report_type", ""),
-            "report_timestamp": data.get("timestamp"),
-            "scored_at": data.get("scored_at", datetime.now().isoformat()),
-            "total_score": data.get("total_score"),
-            "dim_direction": dims.get("方向明确性", {}).get("score"),
-            "dim_verifiable": dims.get("假设可验证性", {}).get("score"),
-            "dim_data_support": dims.get("数据支撑完整性", {}).get("score"),
-            "dim_consistency": dims.get("内部一致性", {}).get("score"),
-            "dim_stop_loss": dims.get("止损条件", {}).get("score"),
-            "flags": data.get("flags", []),
-            "short_term_direction": data.get("short_term_direction", ""),
-            "short_term_assumption": data.get("short_term_assumption", ""),
-            "watchlist_symbols": data.get("watchlist_symbols", []),
-            "rubric_version": data.get("rubric_version", "v0.2"),
-            "raw_json": data,
-            "agent": data.get("agent", "pathfinder"),
-            "output_type": data.get("report_type", ""),
-        }
+    row = {
+        "report_file": data.get("report_file", ""),
+        "report_type": data.get("report_type", ""),
+        "report_timestamp": data.get("timestamp"),
+        "scored_at": data.get("scored_at", datetime.now().isoformat()),
+        "total_score": data.get("total_score"),
+        "dim_direction": dims.get("方向明确性", {}).get("score"),
+        "dim_verifiable": dims.get("假设可验证性", {}).get("score"),
+        "dim_data_support": dims.get("数据支撑完整性", {}).get("score"),
+        "dim_consistency": dims.get("内部一致性", {}).get("score"),
+        "dim_stop_loss": dims.get("止损条件", {}).get("score"),
+        "flags": data.get("flags", []),
+        "short_term_direction": data.get("short_term_direction", ""),
+        "short_term_assumption": data.get("short_term_assumption", ""),
+        "watchlist_symbols": data.get("watchlist_symbols", []),
+        "rubric_version": data.get("rubric_version", "v0.2"),
+        "raw_json": data,
+        "agent": data.get("agent", "pathfinder"),
+        "output_type": data.get("report_type", ""),
+    }
 
-        result = client.table("eval_scores").insert(row).execute()
-        print(f"[DB] eval_score 写入成功：{data.get('report_file')}")
-        return True
-
-    except Exception as e:
-        print(f"[WARN] eval_score DB 写入失败（本地文件不受影响）：{e}", file=sys.stderr)
-        return False
+    client.table("eval_scores").insert(row).execute()
+    print(f"[DB] eval_score 写入成功：{data.get('report_file')}")
+    return True
 
 
 def write_hypothesis_verification(verification: dict) -> bool:
@@ -267,34 +303,94 @@ def write_improvement_log(agent: str, from_version: str, to_version: str,
         return False
 
 
-def write_content_post(post: dict) -> bool:
+def write_content_post(post: dict) -> None:
     """
-    写入/更新内容发布记录（upsert 语义）
+    写入/更新内容发布记录（upsert 语义）。失败即 raise（2026-04-20 变更）。
+
+    历史：原实现 try/except + 返回 False，ghost_auto_publish.py 又外层 try/except
+    吞一次，双重静默导致发布链路失败时 RECENT OUTPUT 面板长期显示陈旧/空数据。
+    对齐 write_eval_score：关键数据写入失败必须让 exit code ≠ 0，cron/监控能察觉。
+
     post: {ghost_id, ghost_slug, ghost_url, title, status, platform, topic_tags, series, word_count, html_file, agent}
     - 已存在（按 ghost_id 匹配）→ UPDATE status / ghost_url / ghost_slug 等字段（确保 draft→published 状态同步）
     - 不存在 → INSERT
     """
-    try:
-        client = _get_client()
-        if not client:
-            return False
-        # 按 ghost_id upsert：已存在时更新状态及关键字段，确保 draft→published 能同步
-        if post.get("ghost_id"):
-            existing = client.table("content_posts").select("id").eq("ghost_id", post["ghost_id"]).execute()
-            if existing.data:
-                # 只更新可能变化的字段，不覆盖 created_at 等固定字段
-                update_fields = {k: v for k, v in post.items() if k in (
-                    "status", "ghost_url", "ghost_slug", "title", "word_count", "html_file"
-                )}
-                client.table("content_posts").update(update_fields).eq("ghost_id", post["ghost_id"]).execute()
-                print(f"[DB] content_post 已更新（status={post.get('status')}）：{post.get('title', '')[:30]}")
-                return True
-        result = client.table("content_posts").insert(post).execute()
-        print(f"[DB] content_post 写入成功（status={post.get('status')}）：{post.get('title', '')[:30]}")
-        return True
-    except Exception as e:
-        print(f"[WARN] content_post DB 写入失败：{e}", file=sys.stderr)
-        return False
+    client = _get_client()
+    if not client:
+        raise RuntimeError(
+            "Supabase 连接失败，content_post 写入中断。"
+            "请检查 .env 里 SUPABASE_URL / SUPABASE_KEY。"
+        )
+    # 按 ghost_id upsert：已存在时更新状态及关键字段，确保 draft→published 能同步
+    if post.get("ghost_id"):
+        existing = client.table("content_posts").select("id").eq("ghost_id", post["ghost_id"]).execute()
+        if existing.data:
+            # 只更新可能变化的字段，不覆盖 created_at 等固定字段
+            update_fields = {k: v for k, v in post.items() if k in (
+                "status", "ghost_url", "ghost_slug", "title", "word_count", "html_file"
+            )}
+            client.table("content_posts").update(update_fields).eq("ghost_id", post["ghost_id"]).execute()
+            print(f"[DB] content_post 已更新（status={post.get('status')}）：{post.get('title', '')[:30]}")
+            return
+    client.table("content_posts").insert(post).execute()
+    print(f"[DB] content_post 写入成功（status={post.get('status')}）：{post.get('title', '')[:30]}")
+
+
+def upsert_content_post_by_slug(post: dict) -> None:
+    """
+    按 ghost_slug upsert 内容发布记录。自动轨（sync_ghost_to_supabase.py）和
+    手工轨（record_ghost_publish.py）共用此入口，确保双轨无重复。
+
+    失败即 raise（对齐 2026-04-20 fail-loud 约定）。
+
+    Post 字段：
+      - ghost_slug  （必填，upsert 键）
+      - title, ghost_url, published_at, status (默认 "published"), platform (默认 "ghost")
+      - topic_tags (list), series, agent (默认 "insight")
+      - ghost_id    （可选；缺省时自动生成 "manual-<slug>"）
+      - word_count, html_file（可选）
+
+    行为：
+      - slug 不存在 → INSERT；若无 ghost_id，则 ghost_id="manual-<slug>"
+      - slug 已存在 → UPDATE 可变字段；只在新值是"真实" ghost_id（非 manual-*）时覆盖 ghost_id
+        （防止自动轨跑过后，手工轨再跑又把 ghost_id 改回 manual-*）
+    """
+    slug = post.get("ghost_slug")
+    if not slug:
+        raise ValueError("upsert_content_post_by_slug: ghost_slug 必填")
+
+    client = _get_client()
+    if not client:
+        raise RuntimeError(
+            "Supabase 连接失败，content_post 写入中断。"
+            "请检查 .env 里 SUPABASE_URL / SUPABASE_KEY。"
+        )
+
+    existing = (
+        client.table("content_posts")
+        .select("id,ghost_id")
+        .eq("ghost_slug", slug)
+        .limit(1)
+        .execute()
+    )
+
+    if existing.data:
+        update_fields = {k: v for k, v in post.items() if k in (
+            "status", "ghost_url", "title", "published_at", "topic_tags",
+            "series", "platform", "agent", "word_count", "html_file",
+        )}
+        new_ghost_id = post.get("ghost_id")
+        if new_ghost_id and not str(new_ghost_id).startswith("manual-"):
+            update_fields["ghost_id"] = new_ghost_id
+        client.table("content_posts").update(update_fields).eq("ghost_slug", slug).execute()
+        print(f"[DB] content_post 已更新（slug={slug}, status={post.get('status')}）")
+        return
+
+    insert_row = dict(post)
+    if not insert_row.get("ghost_id"):
+        insert_row["ghost_id"] = f"manual-{slug}"
+    client.table("content_posts").insert(insert_row).execute()
+    print(f"[DB] content_post 写入成功（slug={slug}, status={post.get('status')}）")
 
 
 def write_arti_requirement(req: dict) -> bool:

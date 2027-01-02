@@ -9,7 +9,6 @@ Blog 统一发布脚本 v2.0
 改进 v2.0：
   - BeautifulSoup DOM 解析，取代脆弱的正则
   - 微信版内联样式转换器：通用组件映射表，不再依赖专用脚本
-  - Ghost 浏览器自动启动检测
   - QC 更全面（内容级检查）
 """
 
@@ -313,42 +312,18 @@ def qc_wechat(html: str) -> bool:
 #  发布调用
 # ══════════════════════════════════════════════════════════════════════
 
-def ensure_ghost_browser():
-    """确保 Ghost admin 浏览器已启动"""
-    result = subprocess.run(
-        [sys.executable, '-c',
-         'import urllib.request; urllib.request.urlopen("http://127.0.0.1:18800/json", timeout=2)'],
-        capture_output=True
-    )
-    if result.returncode != 0:
-        print('  🌐 启动 openclaw 浏览器...')
-        subprocess.Popen(
-            ['openclaw', 'browser', 'start', '--profile', 'openclaw'],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
-        import time; time.sleep(4)
-
-        # 打开 Ghost admin
-        subprocess.run(
-            ['openclaw', 'browser', 'open', '--profile', 'openclaw',
-             '--url', 'https://eason.ghost.io/ghost/'],
-            capture_output=True
-        )
-        time.sleep(3)
-
-
 def publish_ghost(ghost_html_path: Path, slug: str, post_id: str = None) -> dict:
-    ensure_ghost_browser()
     cmd = [sys.executable, str(SCRIPTS_DIR / 'ghost_auto_publish.py'),
            str(ghost_html_path), '--slug', slug, '--draft']
     if post_id:
         cmd += ['--update', post_id]
     result = subprocess.run(cmd, capture_output=True, text=True)
     print(result.stdout)
+    id_m  = re.search(r'^\s*ID:\s+(\S+)', result.stdout, re.M)
     if result.returncode != 0:
         print(result.stderr)
-        return {}
-    id_m  = re.search(r'ID:\s+(\S+)', result.stdout)
+        # 打印 ID 之后只剩写库会失败：草稿已经在 Ghost 里了
+        return {'id': id_m.group(1), 'db_failed': True} if id_m else {}
     url_m = re.search(r'URL:\s+(\S+)', result.stdout)
     return {'id': id_m.group(1) if id_m else '', 'url': url_m.group(1) if url_m else ''}
 
@@ -406,6 +381,7 @@ def main():
         require_confirmation(wechat_path)
 
     results = {}
+    rerun_hint = ''  # Ghost 已推、停在微信时附在报错后面
 
     # ── Ghost ─────────────────────────────────────────────────────────
     if do_ghost:
@@ -428,8 +404,14 @@ def main():
         if not args.dry_run:
             print('\n🚀 推送 Ghost 草稿...')
             r = publish_ghost(ghost_path, args.slug, args.update_ghost or None)
+            done = '已更新' if args.update_ghost else '已建'
+            if r.get('db_failed'):
+                target = '--all' if do_wechat else '--ghost'
+                sys.exit(f'❌ Ghost 草稿{done}（{r["id"]}）、写库失败' + ('，微信未推送' if do_wechat else '') +
+                         f'\n   修好写库后用 {target} --update-ghost {r["id"]} 重跑，不会重复建草稿')
             if r.get('url'):
                 results['ghost'] = r
+                rerun_hint = f'\n   Ghost 草稿{done}（{r["id"]}），修好后用 --wechat 单独重跑，不要再跑 --all'
                 print(f'✅ Ghost 完成 → 预览: {r["url"]}')
 
     # ── 微信 ──────────────────────────────────────────────────────────
@@ -439,21 +421,21 @@ def main():
         try:
             wechat_html = generate_wechat_html(source_html, title)
         except Exception as e:
-            sys.exit(f'❌ 微信版生成失败: {e}')
+            sys.exit(f'❌ 微信版生成失败: {e}{rerun_hint}')
 
         wechat_path.write_text(wechat_html, encoding='utf-8')
         print(f'   → {wechat_path.name} ({len(wechat_html):,} chars)')
 
         print('\n🔍 微信 QC:')
         if not qc_wechat(wechat_html):
-            sys.exit('❌ 微信 QC 未通过，中止')
+            sys.exit('❌ 微信 QC 未通过，中止' + rerun_hint)
         print('✅ 微信 QC 通过')
 
         if not args.dry_run:
             print('\n🚀 推送微信草稿...')
             r = publish_wechat(wechat_path, title, args.update_wechat or None)
             if not r.get('media_id'):
-                sys.exit('❌ 微信草稿未推送，中止')
+                sys.exit('❌ 微信草稿未推送，中止' + rerun_hint)
             results['wechat'] = r
             print(f'✅ 微信完成 → media_id: {r["media_id"]}')
 

@@ -31,6 +31,7 @@ import json
 import os
 import re
 import sys
+from http.client import responses
 from pathlib import Path
 
 import requests
@@ -148,6 +149,11 @@ def _api_url(base: str, path: str) -> str:
     return f"{base.rstrip('/')}/ghost/api/admin/{path.lstrip('/')}"
 
 
+def _status(resp: requests.Response) -> str:
+    """状态码 + 标准错误类型；登录报错只用它，不拼服务端正文。"""
+    return f"{resp.status_code} {responses.get(resp.status_code, 'Unknown')}"
+
+
 def _ghost_login(base_url: str, otp: str = "") -> requests.Session:
     """用 email + password 登录 Ghost，返回带 session cookie 的 requests.Session。
 
@@ -183,8 +189,8 @@ def _ghost_login(base_url: str, otp: str = "") -> requests.Session:
         if "2FA" in body_text or "verify" in body_text.lower():
             if not otp:
                 raise RuntimeError(
-                    "Ghost 触发 2FA 验证，请用 --otp <6位验证码> 重新运行。\n"
-                    f"原始错误: {body_text[:300]}"
+                    f"Ghost 登录需要两步验证（{_status(resp)}）：取得 6 位验证码后，"
+                    "直接运行 ghost_auto_publish.py 并加 --otp <6位验证码>"
                 )
             # 提交 OTP：PUT /ghost/api/admin/session/verify/
             verify_url = _api_url(base_url, "session/verify/")
@@ -195,13 +201,12 @@ def _ghost_login(base_url: str, otp: str = "") -> requests.Session:
                 timeout=HTTP_TIMEOUT,
             )
             if not v_resp.ok:
-                raise RuntimeError(f"Ghost 2FA 验证失败 ({v_resp.status_code}): {v_resp.text[:300]}")
+                raise RuntimeError(f"Ghost 两步验证失败（{_status(v_resp)}）：请用最新的验证码加 --otp 重新运行")
             log.info("Ghost 2FA 验证成功")
         else:
-            raise RuntimeError(f"Ghost login failed ({resp.status_code}): {body_text[:400]}")
+            raise RuntimeError(f"Ghost login failed ({_status(resp)})")
     elif not resp.ok:
-        body = (resp.text or "")[:400]
-        raise RuntimeError(f"Ghost login failed ({resp.status_code}): {body}")
+        raise RuntimeError(f"Ghost login failed ({_status(resp)})")
 
     # 验证 cookie 是否存在
     if not session.cookies.get("ghost-admin-api-session"):

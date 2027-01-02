@@ -266,7 +266,6 @@ def test_publish_blog_all_reports_ghost_pushed_then_wechat_stopped(monkeypatch, 
     """--all：Ghost 先推成功，微信因图片失败停下；输出要能看出两边各到哪一步。"""
     monkeypatch.setattr(pw, "multipart_upload", timeout)
     monkeypatch.setattr(publish_blog, "require_confirmation", lambda path: None)
-    monkeypatch.setattr(publish_blog, "ensure_ghost_browser", lambda: None)
     order = []
 
     def fake_run(cmd, **kwargs):
@@ -281,13 +280,15 @@ def test_publish_blog_all_reports_ghost_pushed_then_wechat_stopped(monkeypatch, 
         return subprocess.CompletedProcess(cmd, e.value.code, stdout=out.getvalue(), stderr=err.getvalue())
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("不该启动浏览器"))
     (tmp_path / "post.html").write_text(
         f'<div class="hero"><h1>t</h1></div><div class="page"><p>我叫 Eason</p><p><img src="{DATA}"></p></div>',
         encoding="utf-8")
     monkeypatch.setattr(sys, "argv", ["publish_blog.py", str(tmp_path / "post.html"), "--slug", "post", "--all"])
     with pytest.raises(SystemExit) as e:
         publish_blog.main()
-    assert e.value.code == "❌ 微信草稿未推送，中止"  # sys.exit(字符串) → 打到 stderr，退出码 1
+    assert e.value.code == ("❌ 微信草稿未推送，中止\n   Ghost 草稿已建（G1），"
+                            "修好后用 --wechat 单独重跑，不要再跑 --all")  # sys.exit(字符串) → 打到 stderr，退出码 1
     assert order == ["ghost_auto_publish.py", "publish_wechat.py"]
     assert api == []
     out = capsys.readouterr().out

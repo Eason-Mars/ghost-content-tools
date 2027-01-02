@@ -214,7 +214,6 @@ def outbound(monkeypatch):
     monkeypatch.setattr(pw, "load_env", stop)
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(pw.urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(publish_blog, "ensure_ghost_browser", lambda: calls.append("ghost_browser"))
     monkeypatch.setattr(publish_blog, "qc_ghost", lambda html: True)
     monkeypatch.setattr(publish_blog, "qc_wechat", lambda html: True)
     return calls
@@ -295,12 +294,12 @@ def test_wrapper_checks_same_record_as_publish_wechat(monkeypatch, tmp_path, out
         assert e.code == 0
     expected = tmp_path.resolve() / f"{record}.confirm.json"
     assert checked == [(tool, expected), (pw, expected)]
-    ghost = ["ghost_browser", "ghost_auto_publish.py"] if "--all" in extra else []
+    ghost = ["ghost_auto_publish.py"] if "--all" in extra else []
     assert outbound == [*ghost, "publish_wechat.py"]
 
 
 @pytest.mark.parametrize("tool,extra,calls", [
-    (publish_blog, ["--ghost"], ["ghost_browser", "ghost_auto_publish.py"]),
+    (publish_blog, ["--ghost"], ["ghost_auto_publish.py"]),
     (publish_blog, ["--all", "--dry-run"], []),
     (ghost_to_wechat, ["-o", "x.html"], []),
 ])

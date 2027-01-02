@@ -119,6 +119,22 @@ def test_two_factor_needs_otp(ghost, article):
     assert paths(ghost)[1:3] == [("POST", "session/"), ("PUT", "session/verify/")]
 
 
+@pytest.mark.parametrize("replies,otp,expected", [
+    ({"session/": (401, "")}, "", ["401 Unauthorized"]),
+    ({"session/": (403, "")}, "", ["403 Forbidden"]),
+    ({"session/": (403, "2FA")}, "", ["403 Forbidden", "ghost_auto_publish.py", "--otp", "6 位验证码"]),
+    ({"session/verify/": (401, ""), "session/": (403, "2FA")}, "000000", ["401 Unauthorized", "--otp", "最新"]),
+])
+def test_login_errors_omit_server_body(ghost, article, replies, otp, expected):
+    for path, (status, code) in replies.items():
+        for method in ("POST", "PUT"):
+            ghost.replies[method, path] = Response(status, {"errors": [{"code": code, "message": "server-detail"}]})
+    with pytest.raises(RuntimeError) as e:
+        gp.publish(article, do_publish=False, otp=otp)
+    assert all(text in str(e.value) for text in expected)
+    assert "server-detail" not in str(e.value) and "errors" not in str(e.value)
+
+
 @pytest.mark.parametrize("name", ["GHOST_EMAIL", "GHOST_PASSWORD"])
 def test_missing_credentials_stop_before_request(ghost, article, monkeypatch, name):
     monkeypatch.delenv(name)
