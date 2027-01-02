@@ -20,9 +20,9 @@ def _get_client():
     """获取 Supabase client，失败返回 None。
 
     凭证加载三级 fallback；URL 和 Key 必须来自同一来源，缺一个就整组换下一个：
-      1. VaultClient（优先；vault_api 已在 import 时把 .env 注入 os.environ）
-      2. os.getenv（环境变量）
-      3. 直接读 /Users/dljapan/.openclaw/workspace/.env（防 vault 失效兜底）
+      1. VaultClient（优先；注意它读的就是 os.environ）
+      2. 直接读 /Users/dljapan/.openclaw/workspace/.env
+      3. os.getenv（环境变量）
     """
     try:
         from supabase import create_client
@@ -41,12 +41,7 @@ def _get_client():
         except Exception as e:
             print(f"[WARN] vault 读取凭证失败：{type(e).__name__}", file=sys.stderr)
 
-        # 2) 环境变量
-        if not url or not key:
-            url = os.getenv('SUPABASE_URL')
-            key = os.getenv('SUPABASE_KEY')
-
-        # 3) 直接读 .env 文件（与 supabase_client.py 同款兜底）
+        # 2) 直接读 .env 文件（与 supabase_client.py 同款兜底）
         if not url or not key:
             url = key = None
             try:
@@ -65,8 +60,13 @@ def _get_client():
             except Exception as e:
                 print(f"[WARN] .env 读取凭证失败：{type(e).__name__}", file=sys.stderr)
 
+        # 3) 环境变量
         if not url or not key:
-            print("[WARN] Supabase 连接失败：vault、环境变量、.env 都没有成对的 SUPABASE_URL 和 SUPABASE_KEY", file=sys.stderr)
+            url = os.getenv('SUPABASE_URL')
+            key = os.getenv('SUPABASE_KEY')
+
+        if not url or not key:
+            print("[WARN] Supabase 连接失败：vault、.env、环境变量都没有成对的 SUPABASE_URL 和 SUPABASE_KEY", file=sys.stderr)
             return None
 
         return create_client(url, key)

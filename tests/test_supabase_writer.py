@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -194,17 +195,34 @@ ENV, FILE = ("env-url", "env-key"), ("file-url", "file-key")
 
 @pytest.mark.parametrize("vault,env,dotenv,expected", [
     (("v-url", "v-key"), ENV, DOTENV, ("v-url", "v-key")),
-    (("v-url", None), ENV, DOTENV, ENV),
-    ((None, "v-key"), ENV, DOTENV, ENV),
-    (("v-url", LookupError("x")), ENV, DOTENV, ENV),
-    (("v-url", None), ("env-url", None), DOTENV, FILE),
+    (("v-url", None), ENV, DOTENV, FILE),
+    ((None, "v-key"), ENV, DOTENV, FILE),
+    (("v-url", LookupError("x")), ENV, DOTENV, FILE),
+    ((None, None), ENV, "", ENV),
+    (("v-url", None), ENV, "SUPABASE_URL=file-url\n", ENV),
+    ((None, "v-key"), ENV, "SUPABASE_KEY=file-key\n", ENV),
     ((None, None), (None, "env-key"), DOTENV, FILE),
-    ((None, "v-key"), ("env-url", None), DOTENV, FILE),
 ])
 def test_url_and_key_come_from_one_source(sources, vault, env, dotenv, expected):
     used = sources(vault, env, dotenv)
     assert sw._get_client() == "client"
     assert used == [expected]
+
+
+def test_env_mixed_by_load_dotenv_loses_to_file(sources, tmp_path):
+    """别的脚本先 load_dotenv，把 .env 的 Key 补进只有 URL 的环境；替身 vault 是空的（真实 vault 读的就是环境变量）。"""
+    from dotenv import load_dotenv
+
+    used = sources(env=("env-url", None), dotenv=DOTENV)
+    env_file = tmp_path / ".env"
+    env_file.write_text(DOTENV, encoding="utf-8")
+    try:
+        load_dotenv(env_file, override=False)
+        assert (os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"]) == ("env-url", "file-key")
+        assert sw._get_client() == "client"
+    finally:
+        os.environ.pop("SUPABASE_KEY", None)
+    assert used == [FILE]
 
 
 def test_halves_from_different_sources_never_connect(sources, capsys):
