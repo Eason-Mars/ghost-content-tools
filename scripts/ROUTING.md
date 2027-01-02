@@ -36,8 +36,8 @@
 ## 同步微信发布脚本到线上
 
 三个脚本互相依赖，必须一起覆盖：`publish_wechat.py`、`publish_blog.py`、`publish_newspic.py`。
-`ghost_auto_publish.py` 不依赖这三个，可以单独覆盖：2027-01-02 已把线上版并回（#23），代码与线上一致，只少一行「只读副本」注释，覆盖后行为不变。
-覆盖前先 `diff "$W/ghost_auto_publish.py" "$G/ghost_auto_publish.py"`，只差那行注释才覆盖；备份、覆盖、核对 sha 的做法同下。
+`ghost_auto_publish.py` 不依赖这三个，可以单独覆盖：2027-01-02 已把线上版并回（#23），与线上只差三处：少一行「只读副本」注释、登录成功日志不写邮箱、命令行帮助改成现在的登录方式。覆盖后发布行为不变。
+覆盖前先 `diff "$W/ghost_auto_publish.py" "$G/ghost_auto_publish.py"`，只差这三处才覆盖；备份、覆盖、核对 sha 的做法同下。
 **不要顺手覆盖 `supabase_writer.py`**：线上版写库失败会报错退出，本仓库版只警告（2027-01-02 核对）。
 
 以下各步在同一个终端里依次执行。先更新本仓库：`git -C ~/.openclaw/workspace-ghost pull --ff-only`

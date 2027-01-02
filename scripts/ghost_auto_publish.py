@@ -207,7 +207,7 @@ def _ghost_login(base_url: str, otp: str = "") -> requests.Session:
     if not session.cookies.get("ghost-admin-api-session"):
         raise RuntimeError("Ghost login OK but no session cookie returned — check credentials")
 
-    log.info("Ghost session auth OK for %s", email)
+    log.info("Ghost session auth OK")
     return session
 
 
@@ -408,7 +408,7 @@ def publish(html_path: str, slug: str = None, do_publish: bool = True, update_id
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Ghost Auto Publish (Admin API + JWT)")
+    parser = argparse.ArgumentParser(description="Ghost Auto Publish（账号会话登录，需要环境变量 GHOST_EMAIL、GHOST_PASSWORD）")
     parser.add_argument("html_file", help="Blog HTML file path")
     parser.add_argument("--slug", help="Custom short slug")
     parser.add_argument("--otp", default="", help="Ghost 2FA 6-digit verification code (if required)")

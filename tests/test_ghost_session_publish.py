@@ -1,6 +1,8 @@
 """Ghost 账号会话登录发布（#23，线上版并回）。全程假会话、假凭证，不联网。"""
 
 import json
+import logging
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -132,3 +134,24 @@ def test_database_failure_surfaces(ghost, article, monkeypatch):
     monkeypatch.setitem(sys.modules, "supabase_writer", types.SimpleNamespace(write_content_post=fail))
     with pytest.raises(RuntimeError, match="db down"):
         gp.publish(article, do_publish=False)
+
+
+def test_login_log_has_no_account(ghost, article):
+    records = []
+    handler = logging.Handler()
+    handler.emit = lambda record: records.append(record.getMessage())
+    gp.log.addHandler(handler)
+    try:
+        gp.publish(article, do_publish=False)
+    finally:
+        gp.log.removeHandler(handler)
+    assert any("auth OK" in message for message in records)
+    assert not any("fake-user" in message or "fake-pass" in message for message in records)
+
+
+def test_help_describes_session_login(tmp_path):
+    r = subprocess.run([sys.executable, gp.__file__, "--help"], capture_output=True, text=True, timeout=60,
+                       env={"HOME": str(tmp_path), "COLUMNS": "200"})
+    assert r.returncode == 0
+    assert "JWT" not in r.stdout
+    assert "GHOST_EMAIL" in r.stdout and "GHOST_PASSWORD" in r.stdout
