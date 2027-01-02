@@ -51,10 +51,11 @@ python3 scripts/publish_blog.py <source.html> --slug <slug> \
 - 推送（调用 ghost_auto_publish.py + publish_wechat.py）
 
 **铁律**：
-- 🔴 Mars 只推 **draft**（必须带 `--draft` 参数），**绝对不直接发布**
+- 🔴 Mars 只推 **draft**，**绝对不直接发布**。`ghost_auto_publish.py` 除非显式加 `--publish`，不改文章的发布状态：新建是草稿，`--update` 保持原状态（`--draft` 仍可写，与默认相同）
 - 发布权在 Eason：Eason 在 Ghost 后台看完草稿确认后，自己点发布
 - 有专用微信转换器的文章（见 CUSTOM_CONVERTERS），注册表里登记后自动调用
 - QC 未通过 → 脚本自动中止，不推送
+- `--all` 中途停下：按报错最后一行的提示重跑（写库失败用 `--update-ghost <ID>`，停在微信用 `--wechat`），不要直接重跑 `--all`，会重复建 Ghost 草稿
 
 ---
 

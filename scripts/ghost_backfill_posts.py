@@ -116,7 +116,7 @@ def main():
 
         written = 0
         skipped = 0
-        failed = 0
+        failed = []
 
         for i, post in enumerate(posts, 1):
             record = build_content_post(post)
@@ -132,16 +132,20 @@ def main():
                 print("        [dry-run] 跳过写入")
                 continue
 
-            result = write_content_post(record)
-            if result is True:
-                # 判断是写入成功还是跳过（write_content_post 对已存在的也返回 True）
-                # 通过标准输出区分（write_content_post 内部已打印）
+            # write_content_post 失败会抛异常；单篇失败不影响后面的文章
+            try:
+                write_content_post(record)
                 written += 1
-            else:
-                failed += 1
+            except Exception as e:
+                log.error("写入失败 %s：%s", record["ghost_slug"], type(e).__name__)
+                failed.append(f"{record['ghost_slug']} | {title_short}")
 
         if not args.dry_run:
-            print(f"\n✅ 完成：写入/跳过={written}，失败={failed}")
+            print(f"\n{'❌' if failed else '✅'} 完成：写入/跳过={written}，失败={len(failed)}")
+            for item in failed:
+                print(f"   - {item}")
+            if failed:
+                sys.exit(1)
         else:
             print(f"\n[dry-run] 共 {len(posts)} 篇，未写入")
 
