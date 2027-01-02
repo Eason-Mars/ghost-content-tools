@@ -19,6 +19,7 @@ import html as html_module
 from pathlib import Path
 import argparse
 
+from publish_wechat import require_confirmation
 # 复用 wechat_formatter 的样式常量
 from wechat_formatter import (
     BRAND_RED, BRAND_DARK, BRAND_GOLD, BRAND_BG, FF,
@@ -280,11 +281,15 @@ def main():
     parser.add_argument("--output", "-o", default=None, help="输出文件路径")
     parser.add_argument("--publish", action="store_true", help="转换后直接推送到微信草稿箱")
     args = parser.parse_args()
+
+    output_path = args.output or Path(args.file).with_suffix(".wechat.html")
+    if args.publish:
+        require_confirmation(output_path)
     
     # 转换
-    output_path = convert_file(
+    convert_file(
         args.file, 
-        args.output, 
+        output_path, 
         title=args.title, 
         author=args.author, 
         source=args.source
@@ -301,7 +306,7 @@ def main():
             "--author", args.author,
         ]
         print(f"\n📤 Publishing to WeChat...")
-        subprocess.run(cmd)
+        raise SystemExit(subprocess.run(cmd).returncode)
 
 
 if __name__ == "__main__":

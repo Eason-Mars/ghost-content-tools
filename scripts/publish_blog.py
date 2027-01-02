@@ -20,6 +20,7 @@ import sys
 import json
 from pathlib import Path
 from bs4 import BeautifulSoup, Tag
+from publish_wechat import require_confirmation
 
 SCRIPTS_DIR = Path(__file__).parent
 WORKSPACE   = SCRIPTS_DIR.parent
@@ -400,6 +401,9 @@ def main():
     do_wechat = args.wechat or args.all
     if not do_ghost and not do_wechat:
         sys.exit('❌ 请指定 --ghost / --wechat / --all')
+    wechat_path = source_path.with_suffix('.wechat.html')
+    if do_wechat and not args.dry_run:
+        require_confirmation(wechat_path)
 
     results = {}
 
@@ -437,7 +441,6 @@ def main():
         except Exception as e:
             sys.exit(f'❌ 微信版生成失败: {e}')
 
-        wechat_path = source_path.with_suffix('.wechat.html')
         wechat_path.write_text(wechat_html, encoding='utf-8')
         print(f'   → {wechat_path.name} ({len(wechat_html):,} chars)')
 
@@ -449,9 +452,10 @@ def main():
         if not args.dry_run:
             print('\n🚀 推送微信草稿...')
             r = publish_wechat(wechat_path, title, args.update_wechat or None)
-            if r.get('media_id'):
-                results['wechat'] = r
-                print(f'✅ 微信完成 → media_id: {r["media_id"]}')
+            if not r.get('media_id'):
+                sys.exit('❌ 微信草稿未推送，中止')
+            results['wechat'] = r
+            print(f'✅ 微信完成 → media_id: {r["media_id"]}')
 
     print('\n🎉 完成')
     if results:
