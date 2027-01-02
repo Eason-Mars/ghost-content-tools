@@ -32,6 +32,7 @@ import uuid
 import html as html_module
 import hashlib
 from datetime import datetime
+from html.parser import HTMLParser
 
 # ── Config ───────────────────────────────────────────────��──────────────
 # ENV_FILE resolution order:
@@ -223,14 +224,20 @@ def upload_thumb(token, image_path, cache, article_dir):
     return resp["media_id"]
 
 
+def is_http_url(value):
+    """非空的 http(s) 地址"""
+    return isinstance(value, str) and re.match(r"https?://[^\s/]", value, re.IGNORECASE) is not None
+
+
 def upload_content_image(token, image_path, cache, article_dir):
     """Upload inline image for article content → url（带缓存）"""
     file_hash = get_file_hash(image_path)
     cache_key = str(Path(image_path).name)
     
     # 检查缓存
-    if cache.get("images", {}).get(cache_key, {}).get("hash") == file_hash:
-        cached_url = cache["images"][cache_key]["url"]
+    cached = cache.get("images", {}).get(cache_key, {})
+    if cached.get("hash") == file_hash and is_http_url(cached.get("url")):
+        cached_url = cached["url"]
         print(f"✅ Image cached: {cached_url[:60]}...")
         return cached_url
     
@@ -239,8 +246,8 @@ def upload_content_image(token, image_path, cache, article_dir):
         f"access_token={token}"
     )
     resp = multipart_upload(url, image_path)
-    if "url" not in resp:
-        raise RuntimeError(f"微信拒收 {resp}")
+    if not is_http_url(resp.get("url")):
+        raise RuntimeError(f"微信没有返回可用的图片地址 {resp}")
     
     # 更新缓存
     if "images" not in cache:
@@ -307,8 +314,9 @@ def process_content_images(token, content, article_dir, cache):
         content_hash = hashlib.md5(b64data.encode()).hexdigest()[:16]
         cache_key = f"b64_{content_hash}.{ext}"
 
-        if cache.get("images", {}).get(cache_key, {}).get("hash") == content_hash:
-            cached_url = cache["images"][cache_key]["url"]
+        cached = cache.get("images", {}).get(cache_key, {})
+        if cached.get("hash") == content_hash and is_http_url(cached.get("url")):
+            cached_url = cached["url"]
             print(f"✅ Base64 image cached: {cached_url[:60]}...")
             result.append(f'{content[pos:src_start]}{cached_url.replace("http://", "https://")}{quote}')
             i = end + 1
@@ -356,6 +364,35 @@ def process_content_images(token, content, article_dir, cache):
     return processed
 
 
+class ImgSrcCheck(HTMLParser):
+    """记下 src 不是 http(s) 地址的 <img>"""
+
+    def __init__(self):
+        super().__init__()
+        self.count = 0
+        self.bad = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "img":
+            return
+        self.count += 1
+        src = next((value for name, value in attrs if name == "src"), None)  # 属性重复时以第一个为准
+        if not is_http_url(src):
+            self.bad.append(f"第 {self.count} 个 <img>：" + (f"src 是 {src[:60]}" if src else "src 缺失或为空"))
+
+
+def require_uploaded_images(content):
+    """最终检查：正文里有 <img> 的 src 不是 http(s) 地址就列出并退出（码 1），必须在新建、更新草稿之前调用"""
+    checker = ImgSrcCheck()
+    checker.feed(content)
+    checker.close()
+    if checker.bad:
+        print(f"❌ {len(checker.bad)} 个 <img> 的图片地址不能用，没有新建或更新微信草稿：", file=sys.stderr)
+        for item in checker.bad:
+            print(f"   - {item}", file=sys.stderr)
+        sys.exit(1)
+
+
 # ── Content Processing ──────────────────────────────────────────────────
 def read_content(file_path, token=None, article_dir=None, cache=None):
     """Read content file (HTML or Markdown)"""
@@ -376,6 +413,7 @@ def read_content(file_path, token=None, article_dir=None, cache=None):
     # 处理内容中的本地图片
     if token and article_dir and cache:
         content = process_content_images(token, content, article_dir, cache)
+    require_uploaded_images(content)
 
     return content
 
