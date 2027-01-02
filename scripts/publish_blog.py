@@ -413,18 +413,18 @@ def main():
         if not args.dry_run:
             print('\n🚀 推送 Ghost 草稿...')
             r = publish_ghost(ghost_path, args.slug, args.update_ghost or None)
-            done = '已更新' if args.update_ghost else '已建'
+            done = '文章已更新' if args.update_ghost else '草稿已建'
             skipped = '，微信未推送' if do_wechat else ''
             if not r:
-                undone = '没更新成' if args.update_ghost else '没建成'
-                sys.exit(f'❌ Ghost 草稿{undone}（没有收到草稿 ID）{skipped}'
+                undone = '文章没更新成' if args.update_ghost else '草稿没建成'
+                sys.exit(f'❌ Ghost {undone}（没有收到文章 ID）{skipped}'
                          '\n   原因见上面的报错；重跑前先到 Ghost 后台确认一下，避免重复建草稿')
             if r.pop('db_failed'):
                 target = '--all' if do_wechat else '--ghost'
-                sys.exit(f'❌ Ghost 草稿{done}（{r["id"]}）、写库失败{skipped}'
+                sys.exit(f'❌ Ghost {done}（{r["id"]}）、写库失败{skipped}'
                          f'\n   修好写库后用 {target} --update-ghost {r["id"]} 重跑，不会重复建草稿')
             results['ghost'] = r
-            rerun_hint = f'\n   Ghost 草稿{done}（{r["id"]}），修好后用 --wechat 单独重跑，不要再跑 --all'
+            rerun_hint = f'\n   Ghost {done}（{r["id"]}），修好后用 --wechat 单独重跑，不要再跑 --all'
             print(f'✅ Ghost 完成 → 预览: {r["url"]}')
 
     # ── 微信 ──────────────────────────────────────────────────────────

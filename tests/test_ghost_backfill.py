@@ -44,10 +44,13 @@ def test_no_exception_counts_as_written(run, capsys):
     assert "写入/跳过=3，失败=0" in capsys.readouterr().out
 
 
-def test_failure_continues_then_exits_nonzero(run, capsys):
+def test_failure_continues_then_exits_nonzero(run, capsys, monkeypatch):
+    logged = []
+    monkeypatch.setattr(backfill.log, "error", lambda msg, *args: logged.append(msg % args))
     with pytest.raises(SystemExit) as e:
         run(fail=["post-1", "post-3"])
     assert e.value.code == 1
+    assert all("RuntimeError" in line and "db down" not in line for line in logged) and len(logged) == 2
     assert run.tried == ["post-1", "post-2", "post-3"]
     summary = capsys.readouterr().out.split("写入/跳过=1，失败=2")[1]
     assert "post-1" in summary and "post-3" in summary and "post-2" not in summary

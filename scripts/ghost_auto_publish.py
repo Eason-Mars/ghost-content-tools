@@ -9,10 +9,10 @@ ghost_auto_publish.py — Ghost 自动发布（Session Auth，无 API Key，无�
 4. mobiledoc HTML Card 创建；更新时自动检测 lexical/mobiledoc
 
 用法:
-  python3 ghost_auto_publish.py <html_file> --slug <short-slug> [--update POST_ID]            # 只建/更新草稿（默认）
+  python3 ghost_auto_publish.py <html_file> --slug <short-slug> [--update POST_ID]            # 新建 = 草稿；更新 = 不改发布状态（默认）
   python3 ghost_auto_publish.py <html_file> --slug <short-slug> [--update POST_ID] --publish  # 正式发布
 
-  注意：--update 一篇已发布的文章而不加 --publish，会把它改回草稿（下线）。
+  除非显式加 --publish，脚本不改文章的发布状态。
 
 环境变量（从 .env.ghost 自动加载）:
   GHOST_EMAIL     Ghost 账号邮箱（必填）
@@ -296,8 +296,6 @@ def publish(html_path: str, slug: str = None, do_publish: bool = False, update_i
     retry = ["python3", str(Path(__file__).resolve()), str(Path(html_path).resolve())]
     retry += (["--slug", slug] if slug else []) + (["--update", update_id] if update_id else [])
     otp_hint = f"  {shlex.join(retry)} --draft --otp 6位验证码"
-    if update_id:
-        otp_hint += "\n  （会把文章设为草稿；如果它已经正式发布，会下线）"
     session = _ghost_login(base_url, otp=otp, otp_hint=otp_hint)
 
     content = extract_content(html_path)
@@ -329,18 +327,21 @@ def publish(html_path: str, slug: str = None, do_publish: bool = False, update_i
         "markups": [],
         "sections": [[10, 0]],
     })
-    status = "published" if do_publish else "draft"
 
     if update_id:
         existing = get_post(base_url, session, update_id)
+        if not existing.get("status"):
+            raise RuntimeError(f"读不到文章 {update_id} 的原状态，没有更新")
         post_format = "lexical" if existing.get("lexical") else "mobiledoc"
         print(f"📦 Post format: {post_format}")
         payload = {
             "title": content["title"],
-            "status": status,
             "tags": [{"name": content["tag"]}] if content["tag"] else [],
             "updated_at": existing["updated_at"],
         }
+        # 更新只有 updated_at 必填，不发 status 就保持原状态（docs.ghost.org/admin-api/posts/updating-a-post）
+        if do_publish:
+            payload["status"] = "published"
         if slug:
             payload["slug"] = slug
         if post_format == "lexical":
@@ -362,22 +363,25 @@ def publish(html_path: str, slug: str = None, do_publish: bool = False, update_i
         payload = {
             "title": content["title"],
             "mobiledoc": mobiledoc,
-            "status": status,
+            "status": "published" if do_publish else "draft",
             "tags": [{"name": content["tag"]}] if content["tag"] else [],
         }
         if slug:
             payload["slug"] = slug
         result = create_post(base_url, session, payload)
 
+    if not result.get("id"):
+        raise RuntimeError("Ghost 没有返回文章 ID，请到 Ghost 后台确认")
+
     out = {
         "ok": True,
         "id": result.get("id"),
         "slug": result.get("slug"),
         "url": result.get("url"),
-        "status": result.get("status", status),
+        "status": result.get("status") or payload.get("status") or existing["status"],
     }
 
-    print(f"\n{'🟢' if do_publish else '📋'} {'Published' if do_publish else 'Draft created'}")
+    print(f"\n{'🟢 Published' if do_publish else '📋 Updated' if update_id else '📋 Draft created'}")
     print(f"GHOST_POST_ID={out['id']}")  # 机器标记：publish_blog.py 只认这一行
     print(f"   ID:     {out['id']}")
     print(f"   URL:    {out['url']}")
@@ -422,14 +426,15 @@ def publish(html_path: str, slug: str = None, do_publish: bool = False, update_i
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Ghost Auto Publish（账号会话登录，需要环境变量 GHOST_EMAIL、GHOST_PASSWORD）")
+    parser = argparse.ArgumentParser(description="Ghost Auto Publish（账号会话登录，需要环境变量 GHOST_EMAIL、GHOST_PASSWORD）",
+                                     allow_abbrev=False)  # --pub 之类的缩写不能当成 --publish
     parser.add_argument("html_file", help="Blog HTML file path")
     parser.add_argument("--slug", help="Custom short slug")
     parser.add_argument("--otp", default="", help="Ghost 2FA 6-digit verification code (if required)")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--draft", action="store_true", help="Create as draft (this is the default)")
-    mode.add_argument("--publish", action="store_true", help="Publish for real (default: draft only)")
-    parser.add_argument("--update", metavar="POST_ID", help="Update existing post by ID (without --publish a live post goes back to draft)")
+    mode.add_argument("--draft", action="store_true", help="Same as default: new post = draft, update = status unchanged")
+    mode.add_argument("--publish", action="store_true", help="Publish for real (the only way this script changes status)")
+    parser.add_argument("--update", metavar="POST_ID", help="Update existing post by ID (status unchanged unless --publish)")
     args = parser.parse_args()
 
     if not Path(args.html_file).exists():

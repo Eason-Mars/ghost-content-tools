@@ -137,7 +137,7 @@ def main():
                 write_content_post(record)
                 written += 1
             except Exception as e:
-                log.error("写入失败 %s：%s: %s", record["ghost_slug"], type(e).__name__, e)
+                log.error("写入失败 %s：%s", record["ghost_slug"], type(e).__name__)
                 failed.append(f"{record['ghost_slug']} | {title_short}")
 
         if not args.dry_run:

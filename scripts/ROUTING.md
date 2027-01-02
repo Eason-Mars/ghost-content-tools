@@ -39,10 +39,9 @@
 
 四个脚本必须一起覆盖：`publish_wechat.py`、`publish_blog.py`、`publish_newspic.py`、`ghost_auto_publish.py`。`publish_blog.py` 只认新版 `ghost_auto_publish.py` 打印的 `GHOST_POST_ID=` 一行，只覆盖前者会把建好的草稿报成「没建成」。
 
-**`ghost_auto_publish.py` 覆盖后默认只建草稿**，正式发布要显式加 `--publish`（#25）。覆盖前先改掉线上文档里靠「不加 `--draft` 就是发布」的命令（清单见 PR #26）。
-已发布的文章用 `--update` 而不加 `--publish`，会被改回草稿（下线）。
+**`ghost_auto_publish.py` 覆盖后，除非显式加 `--publish`，不改文章的发布状态**：新建是草稿，更新保持原状态（#25）。覆盖前先改掉线上文档里靠「不加 `--draft` 就是发布」的命令（清单见 PR #26）。
 
-覆盖前先 `diff "$W/ghost_auto_publish.py" "$G/ghost_auto_publish.py"`，与线上的差异只应是：少一行「只读副本」注释；登录成功日志不写邮箱；命令行帮助改成现在的登录方式；默认只建草稿、新增 `--publish`；接口报错只报状态码和错误类型；两步验证提示给出重跑命令；多打一行 `GHOST_POST_ID=`，标题和标签压成一行打印。有别的差异就停下比对。
+覆盖前先 `diff "$W/ghost_auto_publish.py" "$G/ghost_auto_publish.py"`，与线上的差异只应是：少一行「只读副本」注释；登录成功日志不写邮箱；命令行帮助改成现在的登录方式；新建默认草稿、更新不改状态、新增 `--publish`、参数不认缩写；Ghost 没返回文章 ID 就报错；接口报错只报状态码和错误类型；两步验证提示给出重跑命令；多打一行 `GHOST_POST_ID=`，标题和标签压成一行打印。有别的差异就停下比对。
 `supabase_writer.py` 也可以单独覆盖，前提和步骤见下面「同步 supabase_writer.py 到线上」。
 
 以下各步在同一个终端里依次执行。先更新本仓库：`git -C ~/.openclaw/workspace-ghost pull --ff-only`

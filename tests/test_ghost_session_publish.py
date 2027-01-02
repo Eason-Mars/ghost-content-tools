@@ -1,5 +1,7 @@
 """Ghost 账号会话登录发布（#23，线上版并回）。全程假会话、假凭证，不联网。"""
 
+import contextlib
+import io
 import json
 import logging
 import runpy
@@ -32,8 +34,10 @@ class Response:
 
 @pytest.fixture
 def ghost(monkeypatch):
-    """假 Ghost：记录 (方法, 路径, 请求体)，replies 可按 (方法, 路径前缀) 换掉默认回应。"""
-    state = types.SimpleNamespace(calls=[], replies={}, rows=[])
+    """假 Ghost：记录 (方法, 路径, 请求体)，replies 可按 (方法, 路径前缀) 换掉默认回应。
+
+    status 是文章现在的状态；写请求带 status 才会改它，不带就保持原样（同 Ghost 的部分更新）。"""
+    state = types.SimpleNamespace(calls=[], replies={}, rows=[], status="draft")
 
     class FakeSession:
         def __init__(self):
@@ -48,7 +52,9 @@ def ghost(monkeypatch):
                     return reply
             if path.startswith("images/"):
                 return Response(body={"images": [{"url": f"{BASE}/img.png"}]})
-            return Response(body={"posts": [{"id": "G1", "slug": "post", "url": f"{BASE}/p/1", "status": "draft",
+            if method in ("POST", "PUT") and path.startswith("posts/"):
+                state.status = kwargs["json"]["posts"][0].get("status", state.status)
+            return Response(body={"posts": [{"id": "G1", "slug": "post", "url": f"{BASE}/p/1", "status": state.status,
                                              "updated_at": "T0", "html": "<img>"}]})
 
         def post(self, url, **kwargs):
@@ -92,7 +98,7 @@ def test_create_draft(ghost, article, capsys):
 
 @pytest.mark.parametrize("existing", ["lexical", "mobiledoc"])
 def test_update_keeps_post_format(ghost, article, existing):
-    ghost.replies["GET", "posts/OLD/"] = Response(body={"posts": [{"updated_at": "T0", existing: "{}"}]})
+    ghost.replies["GET", "posts/OLD/"] = Response(body={"posts": [{"updated_at": "T0", "status": "draft", existing: "{}"}]})
     gp.publish(article, do_publish=False, update_id="OLD")
     assert paths(ghost)[-2:] == [("GET", "posts/OLD/"), ("PUT", "posts/OLD/")]
     post = ghost.calls[-1][2]["posts"][0]
@@ -182,11 +188,65 @@ def cli(monkeypatch, *args):
 
 
 @pytest.mark.parametrize("extra,status", [([], "draft"), (["--draft"], "draft"), (["--publish"], "published")])
-@pytest.mark.parametrize("update", [[], ["--update", "OLD"]])
-def test_cli_publishes_only_when_asked(ghost, article, monkeypatch, extra, status, update):
-    cli(monkeypatch, article, *extra, *update)
-    sent = [body for method, path, body in ghost.calls if path.startswith("posts/") and method in ("POST", "PUT")]
-    assert [body["posts"][0]["status"] for body in sent] == [status]
+def test_cli_new_post_is_draft_unless_publish(ghost, article, monkeypatch, extra, status):
+    ghost.status = None
+    cli(monkeypatch, article, *extra)
+    assert ghost.status == status
+
+
+@pytest.mark.parametrize("original", ["published", "scheduled", "draft"])
+@pytest.mark.parametrize("extra", [[], ["--draft"], ["--publish"]])
+def test_cli_update_keeps_status_unless_publish(ghost, article, monkeypatch, capsys, original, extra):
+    ghost.status = original
+    cli(monkeypatch, article, *extra, "--update", "OLD")
+    expected = "published" if extra == ["--publish"] else original
+    assert paths(ghost)[-1 if extra != ["--publish"] else -2] == ("PUT", "posts/OLD/")
+    assert ghost.status == expected and ghost.rows[0]["status"] == expected
+    assert "Draft created" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("original", ["published", "scheduled", "draft"])
+def test_publish_blog_update_keeps_status(ghost, tmp_path, monkeypatch, original):
+    """从 publish_blog --update-ghost 走到底：子进程换成同进程真跑 ghost_auto_publish.py。"""
+    source = tmp_path / "post.html"
+    source.write_text('<div class="hero"><h1>标题</h1></div><div class="page"><p>我叫 Eason</p></div>', encoding="utf-8")
+
+    def fake_run(cmd, **kwargs):
+        out = io.StringIO()
+        with monkeypatch.context() as m, contextlib.redirect_stdout(out):
+            cli(m, *cmd[2:])
+        return subprocess.CompletedProcess(cmd, 0, stdout=out.getvalue(), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("不该启动浏览器"))
+    monkeypatch.setattr(sys, "argv", ["publish_blog.py", str(source), "--slug", "post", "--ghost", "--update-ghost", "OLD"])
+    ghost.status = original
+    publish_blog.main()
+    assert paths(ghost)[-1] == ("PUT", "posts/OLD/")
+    assert ghost.status == original
+
+
+@pytest.mark.parametrize("do_publish", [False, True])
+def test_update_stops_when_status_unknown(ghost, article, do_publish):
+    ghost.replies["GET", "posts/OLD/"] = Response(body={"posts": [{"updated_at": "T0", "mobiledoc": "{}"}]})
+    with pytest.raises(RuntimeError, match="原状态"):
+        gp.publish(article, update_id="OLD", do_publish=do_publish)
+    assert not [m for m, path in paths(ghost) if m == "PUT"]
+
+
+@pytest.mark.parametrize("flag", ["--p", "--pub", "--publis"])
+def test_cli_rejects_abbreviated_publish(ghost, article, monkeypatch, flag):
+    with pytest.raises(SystemExit) as e:
+        cli(monkeypatch, article, flag)
+    assert e.value.code != 0
+    assert ghost.calls == []
+
+
+def test_missing_post_id_prints_no_marker(ghost, article, capsys):
+    ghost.replies["POST", "posts/"] = Response(body={"posts": [{"status": "draft"}]})
+    with pytest.raises(RuntimeError, match="文章 ID"):
+        gp.publish(article)
+    assert "GHOST_POST_ID=" not in capsys.readouterr().out and ghost.rows == []
 
 
 def test_cli_rejects_draft_with_publish(ghost, article, monkeypatch):
@@ -214,7 +274,7 @@ def test_two_factor_hint_is_a_copyable_draft_command(ghost, tmp_path, otp, updat
     command, = [line for line in str(e.value).splitlines() if "ghost_auto_publish.py" in line]
     assert shlex.split(command) == ["python3", str(Path(gp.__file__).resolve()), str(source), "--slug", "my-post",
                                     *(["--update", update] if update else []), "--draft", "--otp", "6位验证码"]
-    assert ("下线" in str(e.value)) == bool(update)
+    assert "下线" not in str(e.value) and "设为草稿" not in str(e.value)
 
 
 def test_title_cannot_forge_post_id(ghost, tmp_path, monkeypatch, capsys):
@@ -252,3 +312,11 @@ def test_non_json_reply_omits_server_body(ghost, article):
     with pytest.raises(RuntimeError, match="non-JSON") as e:
         gp.publish(article)
     assert "server-detail" not in str(e.value)
+
+
+@pytest.mark.parametrize("do_publish,expected", [(False, "scheduled"), (True, "published")])
+def test_database_status_when_reply_has_none(ghost, article, do_publish, expected):
+    ghost.status = "scheduled"
+    ghost.replies["PUT", "posts/"] = Response(body={"posts": [{"id": "G1"}]})
+    gp.publish(article, update_id="OLD", do_publish=do_publish)
+    assert ghost.rows[0]["status"] == expected

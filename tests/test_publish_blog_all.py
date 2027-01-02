@@ -47,19 +47,19 @@ def test_all_runs_only_the_two_publishers(blog):
     assert blog.calls == ["ghost_auto_publish.py", "publish_wechat.py"]
 
 
-@pytest.mark.parametrize("args,verb", [(["--all"], "已建"), (["--ghost"], "已建"),
-                                       (["--all", "--update-ghost", "G1"], "已更新")])
+@pytest.mark.parametrize("args,verb", [(["--all"], "草稿已建"), (["--ghost"], "草稿已建"),
+                                       (["--all", "--update-ghost", "G1"], "文章已更新")])
 def test_db_failure_after_draft_stops(blog, args, verb):
     with pytest.raises(SystemExit) as e:
         blog(*args, ghost=(1, GHOST_OUT + "\n❌ db down\n"))
-    assert f"Ghost 草稿{verb}（G1）、写库失败" in e.value.code
+    assert f"Ghost {verb}（G1）、写库失败" in e.value.code
     assert "--update-ghost G1" in e.value.code  # 重跑更新同一篇，不重复建草稿
     assert ("微信未推送" in e.value.code) == ("--all" in args)
     assert blog.calls == ["ghost_auto_publish.py"]
 
 
-@pytest.mark.parametrize("args,verb", [(["--all"], "没建成"), (["--ghost"], "没建成"),
-                                       (["--all", "--update-ghost", "G1"], "没更新成")])
+@pytest.mark.parametrize("args,verb", [(["--all"], "草稿没建成"), (["--ghost"], "草稿没建成"),
+                                       (["--all", "--update-ghost", "G1"], "文章没更新成")])
 @pytest.mark.parametrize("ghost", [
     (1, "❌ Ghost login failed (401 Unauthorized)\n"),
     (1, "📝 Title: 谈谈\n   ID:     abc\n❌ Ghost image upload failed\n"),  # 给人看的 ID 行不算数
@@ -70,7 +70,7 @@ def test_db_failure_after_draft_stops(blog, args, verb):
 def test_ghost_failure_without_draft_stops(blog, args, verb, ghost):
     with pytest.raises(SystemExit) as e:
         blog(*args, ghost=ghost)
-    assert f"Ghost 草稿{verb}" in e.value.code and "写库失败" not in e.value.code
+    assert f"Ghost {verb}" in e.value.code and "写库失败" not in e.value.code
     assert ("微信未推送" in e.value.code) == ("--all" in args)
     assert blog.calls == ["ghost_auto_publish.py"]
 
