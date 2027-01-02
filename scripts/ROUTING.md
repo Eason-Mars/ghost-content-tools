@@ -33,6 +33,54 @@
 
 ---
 
+## 同步微信发布脚本到线上
+
+三个脚本互相依赖，必须一起覆盖：`publish_wechat.py`、`publish_blog.py`、`publish_newspic.py`。
+**不要顺手覆盖 `ghost_auto_publish.py`**：线上版比本仓库新（2027-01-02 核对）。
+
+以下各步在同一个终端里依次执行。先更新本仓库：`git -C ~/.openclaw/workspace-ghost pull --ff-only`
+
+**1. 备份**（到 `~/.openclaw/backups/wechat-sync-<时间>/`，记下打印的路径）
+
+```bash
+G=~/.openclaw/workspace-ghost/scripts
+W=~/.openclaw/workspace/scripts
+N=~/.openclaw/workspace/personal-brand/skills/wechat-article/scripts
+B=~/.openclaw/backups/wechat-sync-$(date +%Y%m%d-%H%M%S)
+mkdir -p ~/.openclaw/backups && mkdir "$B" && cp -p "$W/publish_wechat.py" "$W/publish_blog.py" "$N/publish_newspic.py" "$B/" && echo "$B"
+shasum -a 256 "$B"/*.py
+```
+
+备份的 sha 应与上次同步后的版本一致；不一致说明线上被直接改过，先停下比对，不要覆盖。
+
+**2. 覆盖**
+
+```bash
+cp "$G/publish_wechat.py" "$G/publish_blog.py" "$W/" && cp "$G/publish_newspic.py" "$N/"
+```
+
+**3. 核对**：每个文件的两行 sha 一致；两条缺确认记录的命令都打印「缺确认记录」和 `exit=1`（不联网）
+
+```bash
+shasum -a 256 "$G/publish_wechat.py" "$W/publish_wechat.py"
+shasum -a 256 "$G/publish_blog.py" "$W/publish_blog.py"
+shasum -a 256 "$G/publish_newspic.py" "$N/publish_newspic.py"
+D=$(mktemp -d); echo '<h1>t</h1>' > "$D/t.html"; mkdir "$D/cards"
+python3 "$W/publish_wechat.py" "$D/t.html" --title t; echo "exit=$?"
+python3 "$N/publish_newspic.py" "$D/cards" --title t --caption-file none; echo "exit=$?"
+```
+
+**4. 恢复**（核对不过或线上出问题时；新开终端要先重设 `W`、`N`，并把 `B` 设成第 1 步打印的路径）
+
+```bash
+cp -p "$B/publish_wechat.py" "$B/publish_blog.py" "$W/" && cp -p "$B/publish_newspic.py" "$N/"
+shasum -a 256 "$B"/*.py "$W/publish_wechat.py" "$W/publish_blog.py" "$N/publish_newspic.py"
+```
+
+恢复后备份与线上的 sha 应一致。不要用 `git checkout` 恢复：线上可能有未提交的改动，会一起丢掉。
+
+---
+
 ## 违规记录
 
 | 日期 | 事件 | 状态 |

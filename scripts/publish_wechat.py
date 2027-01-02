@@ -53,6 +53,15 @@ def load_env():
     return env.get("WECHAT_APP_ID"), env.get("WECHAT_APP_SECRET")
 
 
+def require_credentials():
+    """读凭证，缺任何一项就退出（码 1），必须在取 token 之前调用"""
+    app_id, app_secret = load_env()
+    if not app_id or not app_secret:
+        print("❌ Missing WECHAT_APP_ID/WECHAT_APP_SECRET in .env.wechat", file=sys.stderr)
+        sys.exit(1)
+    return app_id, app_secret
+
+
 # ── 动笔前确认检查（#18）─────────────────────────────────────────────────
 CONFIRM_HELP = """推草稿（新建或更新）前，交给本脚本的文件旁必须有确认记录，缺文件或缺字段就不推，没有跳过参数。
 文件名：该文件名去掉 .wechat.html / .html / .htm / .md，加 .confirm.json，放在同一目录；
@@ -248,13 +257,14 @@ def process_content_images(token, content, article_dir, cache):
     """扫描 HTML 中的本地图片，上传后替换 src
 
     使用字符串扫描代替 re.sub，避免 Python 正则在超长 base64 属性上的灾难性回溯。
+    只处理真实标签里的独立 src 属性；data-src 和转义的代码示例（&lt;img ...&gt;）原样不动。
     """
     import base64 as b64mod
     import tempfile
 
     result = []
     i = 0
-    data_src = re.compile(r'src=(["\'])data:image/', re.IGNORECASE)
+    data_src = re.compile(r'(?<=\s)src=(["\'])data:image/', re.IGNORECASE)
 
     while i < len(content):
         found = data_src.search(content, i)
@@ -266,6 +276,12 @@ def process_content_images(token, content, article_dir, cache):
         result.append(content[i:pos])
 
         src_start = pos + 5  # src= + quote = 5 chars
+        tag_start = content.rfind('<', 0, pos)
+        if tag_start == -1 or content.rfind('>', tag_start, pos) != -1:  # 不在标签内
+            result.append(content[pos:src_start])
+            i = src_start
+            continue
+
         end = content.find(quote, src_start)
         if end == -1:
             result.append(content[pos:])
@@ -547,10 +563,7 @@ def main():
     for f in args.files:
         require_confirmation(f)
 
-    app_id, app_secret = load_env()
-    if not app_id or not app_secret:
-        print("❌ Missing WECHAT_APP_ID/WECHAT_APP_SECRET in .env.wechat", file=sys.stderr)
-        sys.exit(1)
+    app_id, app_secret = require_credentials()
 
     # 确定文章目录（用第一篇文章的目录）
     article_dir = Path(args.files[0]).parent.resolve()

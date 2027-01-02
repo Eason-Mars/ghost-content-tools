@@ -39,7 +39,7 @@ caption = Path(a.caption_file).read_text(encoding="utf-8").strip()
 if len(caption) > 1000:
     sys.exit(f"配文 {len(caption)} 字，超过 1000 字上限")
 
-app_id, secret = p.load_env()
+app_id, secret = p.require_credentials()
 tok = p.get_access_token(app_id, secret)
 
 cache_f = d / ".newspic_cache.json"

@@ -2,6 +2,7 @@
 
 import base64
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -38,11 +39,30 @@ def process(content, article_dir, cache=None):
     "<img src='{}'>",
     '<IMG SRC="{}">',
     '<picture><source src="{}"></picture>',
+    '<img\n  src="{}">',
 ])
 def test_base64_replaced_with_https_url(tmp_path, uploads, template):
     assert process(template.format(DATA), tmp_path) == template.format(HTTPS)
     assert [data for _, data in uploads] == [b"fake image"]
     assert not uploads[0][0].exists()  # 临时文件已清理
+
+
+@pytest.mark.parametrize("html", [
+    f'<pre><code>&lt;img src="{DATA}"&gt;</code></pre>',
+    f'<p>写法： src="{DATA}"</p>',
+    f'&lt;img src="{DATA}"&gt;',
+    f'<img data-src="{DATA}">',
+    f'<div data-src="{DATA}"></div>',
+])
+def test_base64_outside_real_src_untouched(tmp_path, uploads, html):
+    assert process(html, tmp_path) == html
+    assert uploads == []
+
+
+def test_real_image_next_to_code_example_and_data_src(tmp_path, uploads):
+    html = f'<code>&lt;img src="{DATA}"&gt;</code><img data-src="{DATA}" src="{{}}">'
+    assert process(html.format(DATA), tmp_path) == html.format(HTTPS)
+    assert len(uploads) == 1
 
 
 def test_base64_cached_url_is_https_without_upload(tmp_path, uploads):
@@ -88,6 +108,9 @@ def test_large_base64_images_and_local_image(tmp_path, uploads):
     (tmp_path / "a.png").write_bytes(b"local")
     big = [bytes([n]) * 4_000_000 for n in (1, 2)]
     imgs = "".join(f'<img src="data:image/jpeg;base64,{base64.b64encode(b).decode()}">' for b in big)
-    out = process(f'{imgs}<img src="a.png"><img src="https://x.test/b.png">', tmp_path)
+    sample = f'<code>&lt;img src="data:image/png;base64,{"A" * 4_000_000}"&gt;</code>'
+    start = time.monotonic()
+    out = process(f'{imgs}{sample}<img src="a.png"><img src="https://x.test/b.png">', tmp_path)
+    assert time.monotonic() - start < 5
     assert [data for _, data in uploads] == [*big, b"local"]
-    assert out == f'<img src="{HTTPS}">' * 2 + f'<img src="{CDN}"><img src="https://x.test/b.png">'
+    assert out == f'<img src="{HTTPS}">' * 2 + sample + f'<img src="{CDN}"><img src="https://x.test/b.png">'

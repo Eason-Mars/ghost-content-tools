@@ -58,6 +58,12 @@ def api(monkeypatch):
     return calls
 
 
+def forbid(monkeypatch, *names):
+    """这些函数一被调用就直接失败。"""
+    for name in names:
+        monkeypatch.setattr(pw, name, lambda *a, name=name, **k: pytest.fail(f"不该调用 {name}"))
+
+
 def run(monkeypatch, cards, *extra):
     monkeypatch.setattr(sys, "argv", ["publish_newspic.py", str(cards), "--title", "标题",
                                       "--caption-file", str(cards.parent / "caption.txt"), *extra])
@@ -71,6 +77,7 @@ def write_record(cards, record):
 
 @pytest.mark.parametrize("missing", [None, *RECORD])
 def test_blocked_before_any_request(monkeypatch, capsys, api, cards, missing):
+    forbid(monkeypatch, "load_env", "get_access_token")
     if missing:
         write_record(cards, {k: v for k, v in RECORD.items() if k != missing})
     with pytest.raises(SystemExit) as e:
@@ -78,6 +85,18 @@ def test_blocked_before_any_request(monkeypatch, capsys, api, cards, missing):
     assert e.value.code == 1
     assert api == []
     assert (missing or "cards.confirm.json") in capsys.readouterr().err.splitlines()[0]
+
+
+@pytest.mark.parametrize("env", [(None, None), (None, "fake-secret"), ("fake-id", ""), ("", "fake-secret")])
+def test_missing_credentials_stop_before_token(monkeypatch, capsys, api, cards, env):
+    write_record(cards, RECORD)
+    monkeypatch.setattr(pw, "load_env", lambda: env)
+    forbid(monkeypatch, "get_access_token")
+    with pytest.raises(SystemExit) as e:
+        run(monkeypatch, cards)
+    assert e.value.code == 1
+    assert api == []
+    assert "Missing WECHAT_APP_ID/WECHAT_APP_SECRET" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("extra,endpoint,draft", [([], "draft/add", "DRAFT"), (["--update", "OLD"], "draft/update", "DRAFT")])

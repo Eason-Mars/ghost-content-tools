@@ -120,6 +120,18 @@ def test_unreadable_record_blocks(monkeypatch, api, article, raw):
     assert api == []
 
 
+@pytest.mark.parametrize("env", [(None, None), (None, "fake-secret"), ("fake-id", "")])
+def test_missing_credentials_stop_before_token(monkeypatch, capsys, api, article, env):
+    write_record(article.parent / "post.confirm.json")
+    monkeypatch.setattr(pw, "load_env", lambda: env)
+    monkeypatch.setattr(pw, "get_access_token", lambda *a: pytest.fail("不该取 token"))
+    with pytest.raises(SystemExit) as e:
+        run(monkeypatch, article, "--draft")
+    assert e.value.code == 1
+    assert api == []
+    assert "Missing WECHAT_APP_ID/WECHAT_APP_SECRET" in capsys.readouterr().err
+
+
 def test_complete_record_creates_draft(monkeypatch, api, article):
     write_record(article.parent / "post.confirm.json")
     run(monkeypatch, article, "--draft")
@@ -211,6 +223,12 @@ def outbound(monkeypatch):
 PAGE = '<html><body><div class="page"><h1>标题</h1><p>正文</p></div></body></html>'
 
 
+def forbid_credentials(monkeypatch):
+    """取凭证、取 token 一被调用就直接失败。"""
+    for name in ("load_env", "get_access_token"):
+        monkeypatch.setattr(pw, name, lambda *a, name=name, **k: pytest.fail(f"不该调用 {name}"))
+
+
 def run_wrapper(monkeypatch, tmp_path, tool, name, *extra):
     source = tmp_path / name
     source.write_text(PAGE, encoding="utf-8")
@@ -232,6 +250,7 @@ WRAPPER_CASES += [(ghost_to_wechat, "post.html", ["--publish", "-o", out], recor
 
 @pytest.mark.parametrize("tool,name,extra,record", WRAPPER_CASES)
 def test_wrapper_without_record_does_nothing(monkeypatch, capsys, tmp_path, outbound, tool, name, extra, record):
+    forbid_credentials(monkeypatch)
     (tmp_path / "out").mkdir()
     for decoy in {"post", "post.wechat", "unrelated"} - {record}:
         write_record(tmp_path / f"{decoy}.confirm.json")
@@ -248,6 +267,7 @@ def test_wrapper_without_record_does_nothing(monkeypatch, capsys, tmp_path, outb
 @pytest.mark.parametrize("tool,extra", [(publish_blog, ["--all"]), (publish_blog, ["--wechat"]),
                                         (ghost_to_wechat, ["--publish"])])
 def test_wrapper_with_missing_field_does_nothing(monkeypatch, capsys, tmp_path, outbound, tool, extra, field):
+    forbid_credentials(monkeypatch)
     record = {k: v for k, v in RECORD.items() if k != field}
     (tmp_path / "post.confirm.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
     before = {*tmp_path.rglob("*"), tmp_path / "post.html"}
